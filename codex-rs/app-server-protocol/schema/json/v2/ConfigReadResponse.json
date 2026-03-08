@@ -200,6 +200,16 @@
             "null"
           ]
         },
+        "context_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ContextMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "developer_instructions": {
           "type": [
             "string",
@@ -550,6 +560,14 @@
         }
       ]
     },
+    "ContextMode": {
+      "enum": [
+        "disabled",
+        "1m",
+        "auto"
+      ],
+      "type": "string"
+    },
     "ForcedLoginMethod": {
       "enum": [
         "chatgpt",
@@ -574,6 +592,16 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "context_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ContextMode"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "model": {

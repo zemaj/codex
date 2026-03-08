@@ -5,6 +5,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
+use std::time::Duration;
 
 use crate::AuthManager;
 use crate::CodexAuth;
@@ -118,6 +119,7 @@ use rmcp::model::PaginatedRequestParams;
 use rmcp::model::ReadResourceRequestParams;
 use rmcp::model::ReadResourceResult;
 use rmcp::model::RequestId;
+use serde::Deserialize;
 use serde_json;
 use serde_json::Value;
 use tokio::sync::Mutex;
@@ -125,6 +127,7 @@ use tokio::sync::RwLock;
 use tokio::sync::oneshot;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 use tracing::debug;
@@ -218,6 +221,8 @@ use crate::protocol::ApplyPatchApprovalRequestEvent;
 use crate::protocol::AskForApproval;
 use crate::protocol::BackgroundEventEvent;
 use crate::protocol::CompactedItem;
+use crate::protocol::ContextManagementEvent;
+use crate::protocol::ContextManagementPhase;
 use crate::protocol::DeprecationNoticeEvent;
 use crate::protocol::ErrorEvent;
 use crate::protocol::Event;
@@ -300,6 +305,7 @@ use codex_async_utils::OrCancelExt;
 use codex_otel::SessionTelemetry;
 use codex_otel::TelemetryAuthMode;
 use codex_protocol::config_types::CollaborationMode;
+use codex_protocol::config_types::ContextMode;
 use codex_protocol::config_types::Personality;
 use codex_protocol::config_types::ReasoningSummary as ReasoningSummaryConfig;
 use codex_protocol::config_types::ServiceTier;
@@ -340,6 +346,28 @@ pub(crate) const INITIAL_SUBMIT_ID: &str = "";
 pub(crate) const SUBMISSION_CHANNEL_CAPACITY: usize = 512;
 const CYBER_VERIFY_URL: &str = "https://chatgpt.com/cyber";
 const CYBER_SAFETY_URL: &str = "https://developers.openai.com/codex/concepts/cyber-safety";
+const AUTO_CONTEXT_SKIP_BELOW_TOKENS: i64 = 150_000;
+const AUTO_CONTEXT_STANDARD_USAGE_LIMIT_TOKENS: i64 = 272_000;
+const AUTO_CONTEXT_CRITICAL_MARGIN_TOKENS: i64 = 40_000;
+const AUTO_CONTEXT_MIN_PROJECTED_TURN_GROWTH_TOKENS: i64 = 24_000;
+const AUTO_CONTEXT_MAX_PROJECTED_TURN_GROWTH_TOKENS: i64 = 180_000;
+const AUTO_CONTEXT_JUDGE_PRIMARY_MODEL: &str = "gpt-5.1-codex-mini";
+const AUTO_CONTEXT_JUDGE_FALLBACK_MODEL: &str = "gpt-5.3-codex";
+const AUTO_CONTEXT_JUDGE_TIMEOUT: Duration = Duration::from_secs(8);
+const AUTO_CONTEXT_RECENT_TURN_LIMIT: usize = 12;
+const AUTO_CONTEXT_JUDGE_DEVELOPER_MESSAGE: &str = concat!(
+    "You decide whether Codex should compact conversation history before the next user turn. ",
+    "Return strict JSON only that matches the provided schema. ",
+    "The provided tokens_in_context already includes the new user turn before assistant/tool work begins. ",
+    "Strongly prefer should_compact_now=false when the new user message is clearly continuing the same thread ",
+    "and recent context is likely still needed. However, as projected usage approaches or exceeds the standard ",
+    "usage limit, increase your bias toward compaction even for continuations. If the current turn is likely to go ",
+    "past the standard usage limit, treat should_compact_now=true as materially more favorable unless doing so ",
+    "would likely harm correctness or progress. If the current turn is likely to go past the force-compact threshold ",
+    "or hard context limit, strongly prefer should_compact_now=true. The farther the projected usage goes past ",
+    "the standard usage limit, the more aggressively you should lean toward compaction. Prefer preserving continuity ",
+    "only when nearby context appears genuinely essential to finishing the active thread correctly."
+);
 
 impl Codex {
     /// Spawn a new [`Codex`] and initialize the session.
@@ -481,6 +509,7 @@ impl Codex {
             collaboration_mode,
             model_reasoning_summary: config.model_reasoning_summary,
             service_tier: config.service_tier,
+            context_mode: config.context_mode,
             developer_instructions: config.developer_instructions.clone(),
             user_instructions,
             personality: config.personality,
@@ -680,6 +709,7 @@ pub(crate) struct TurnContext {
     pub(crate) compact_prompt: Option<String>,
     pub(crate) user_instructions: Option<String>,
     pub(crate) collaboration_mode: CollaborationMode,
+    pub(crate) context_mode: Option<ContextMode>,
     pub(crate) personality: Option<Personality>,
     pub(crate) approval_policy: Constrained<AskForApproval>,
     pub(crate) sandbox_policy: Constrained<SandboxPolicy>,
@@ -770,6 +800,7 @@ impl TurnContext {
             compact_prompt: self.compact_prompt.clone(),
             user_instructions: self.user_instructions.clone(),
             collaboration_mode,
+            context_mode: self.context_mode,
             personality: self.personality,
             approval_policy: self.approval_policy.clone(),
             sandbox_policy: self.sandbox_policy.clone(),
@@ -858,6 +889,7 @@ pub(crate) struct SessionConfiguration {
     collaboration_mode: CollaborationMode,
     model_reasoning_summary: Option<ReasoningSummaryConfig>,
     service_tier: Option<ServiceTier>,
+    context_mode: Option<ContextMode>,
 
     /// Developer instructions that supplement the base instructions.
     developer_instructions: Option<String>,
@@ -915,6 +947,7 @@ impl SessionConfiguration {
             model: self.collaboration_mode.model().to_string(),
             model_provider_id: self.original_config_do_not_use.model_provider_id.clone(),
             service_tier: self.service_tier,
+            context_mode: self.context_mode,
             approval_policy: self.approval_policy.value(),
             sandbox_policy: self.sandbox_policy.get().clone(),
             cwd: self.cwd.clone(),
@@ -935,6 +968,9 @@ impl SessionConfiguration {
         }
         if let Some(service_tier) = updates.service_tier {
             next_configuration.service_tier = service_tier;
+        }
+        if let Some(context_mode) = updates.context_mode {
+            next_configuration.context_mode = context_mode;
         }
         if let Some(personality) = updates.personality {
             next_configuration.personality = Some(personality);
@@ -967,6 +1003,7 @@ pub(crate) struct SessionSettingsUpdate {
     pub(crate) collaboration_mode: Option<CollaborationMode>,
     pub(crate) reasoning_summary: Option<ReasoningSummaryConfig>,
     pub(crate) service_tier: Option<Option<ServiceTier>>,
+    pub(crate) context_mode: Option<Option<ContextMode>>,
     pub(crate) final_output_json_schema: Option<Option<Value>>,
     pub(crate) personality: Option<Personality>,
     pub(crate) app_server_client_name: Option<String>,
@@ -1037,6 +1074,7 @@ impl Session {
             session_configuration.collaboration_mode.reasoning_effort();
         per_turn_config.model_reasoning_summary = session_configuration.model_reasoning_summary;
         per_turn_config.service_tier = session_configuration.service_tier;
+        per_turn_config.context_mode = session_configuration.context_mode;
         per_turn_config.personality = session_configuration.personality;
         let resolved_web_search_mode = resolve_web_search_mode_for_turn(
             &per_turn_config.web_search_mode,
@@ -1153,6 +1191,7 @@ impl Session {
             compact_prompt: session_configuration.compact_prompt.clone(),
             user_instructions: session_configuration.user_instructions.clone(),
             collaboration_mode: session_configuration.collaboration_mode.clone(),
+            context_mode: session_configuration.context_mode,
             personality: session_configuration.personality,
             approval_policy: session_configuration.approval_policy.clone(),
             sandbox_policy: session_configuration.sandbox_policy.clone(),
@@ -1591,6 +1630,7 @@ impl Session {
                 model: session_configuration.collaboration_mode.model().to_string(),
                 model_provider_id: config.model_provider_id.clone(),
                 service_tier: session_configuration.service_tier,
+                context_mode: session_configuration.context_mode,
                 approval_policy: session_configuration.approval_policy.value(),
                 sandbox_policy: session_configuration.sandbox_policy.get().clone(),
                 cwd: session_configuration.cwd.clone(),
@@ -3843,6 +3883,7 @@ async fn submission_loop(sess: Arc<Session>, config: Arc<Config>, rx_sub: Receiv
                     effort,
                     summary,
                     service_tier,
+                    context_mode,
                     collaboration_mode,
                     personality,
                 } => {
@@ -3867,6 +3908,7 @@ async fn submission_loop(sess: Arc<Session>, config: Arc<Config>, rx_sub: Receiv
                             collaboration_mode: Some(collaboration_mode),
                             reasoning_summary: summary,
                             service_tier,
+                            context_mode,
                             personality,
                             ..Default::default()
                         },
@@ -4153,6 +4195,7 @@ mod handlers {
                         collaboration_mode,
                         reasoning_summary: summary,
                         service_tier,
+                        context_mode: None,
                         final_output_json_schema: Some(final_output_json_schema),
                         personality,
                         app_server_client_name: None,
@@ -4980,6 +5023,7 @@ async fn spawn_review_thread(
         user_instructions: None,
         compact_prompt: parent_turn_context.compact_prompt.clone(),
         collaboration_mode: parent_turn_context.collaboration_mode.clone(),
+        context_mode: parent_turn_context.context_mode,
         personality: parent_turn_context.personality,
         approval_policy: parent_turn_context.approval_policy.clone(),
         sandbox_policy: parent_turn_context.sandbox_policy.clone(),
@@ -5112,7 +5156,7 @@ pub(crate) async fn run_turn(
     // new user message are recorded. Estimate pending incoming items (context
     // diffs/full reinjection + user input) and trigger compaction preemptively
     // when they would push the thread over the compaction threshold.
-    if run_pre_sampling_compact(&sess, &turn_context)
+    if run_pre_sampling_compact(&sess, &turn_context, &input)
         .await
         .is_err()
     {
@@ -5489,9 +5533,148 @@ pub(crate) async fn run_turn(
     last_agent_message
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AutoContextPressureBand {
+    Medium,
+    High,
+    Critical,
+}
+
+impl AutoContextPressureBand {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Critical => "critical",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+struct AutoContextJudgeDecision {
+    should_compact_now: bool,
+    reason: String,
+    continuation_of_previous_thread: bool,
+    recent_context_still_useful: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AutoContextTurnRisk {
+    estimated_additional_turn_tokens: i64,
+    projected_post_turn_tokens: i64,
+    crosses_standard_limit_now: bool,
+    crosses_standard_limit_after_turn: bool,
+    crosses_force_compact_after_turn: bool,
+    crosses_hard_limit_after_turn: bool,
+}
+
+fn auto_context_judge_models() -> [&'static str; 2] {
+    [
+        AUTO_CONTEXT_JUDGE_PRIMARY_MODEL,
+        AUTO_CONTEXT_JUDGE_FALLBACK_MODEL,
+    ]
+}
+
+fn auto_context_pressure_band(
+    tokens_in_context: i64,
+    force_compact_threshold: i64,
+) -> Option<AutoContextPressureBand> {
+    if tokens_in_context < AUTO_CONTEXT_SKIP_BELOW_TOKENS {
+        None
+    } else if tokens_in_context
+        >= force_compact_threshold.saturating_sub(AUTO_CONTEXT_CRITICAL_MARGIN_TOKENS)
+    {
+        Some(AutoContextPressureBand::Critical)
+    } else if tokens_in_context >= AUTO_CONTEXT_STANDARD_USAGE_LIMIT_TOKENS {
+        Some(AutoContextPressureBand::High)
+    } else {
+        Some(AutoContextPressureBand::Medium)
+    }
+}
+
+fn should_skip_auto_context_judge_for_continuation(
+    pressure_band: AutoContextPressureBand,
+    new_user_message: &str,
+) -> bool {
+    pressure_band == AutoContextPressureBand::Medium
+        && is_obvious_continuation_message(new_user_message)
+}
+
+fn estimate_auto_context_turn_risk(
+    tokens_in_context: i64,
+    new_user_message: &str,
+    last_token_usage: Option<&TokenUsage>,
+    force_compact_threshold: i64,
+    hard_context_limit: i64,
+) -> AutoContextTurnRisk {
+    let message_complexity_tokens = estimate_text_tokens(new_user_message).saturating_mul(6);
+    let last_turn_growth_tokens = last_token_usage
+        .map(|usage| {
+            usage
+                .output_tokens
+                .max(0)
+                .saturating_add(usage.reasoning_output_tokens.max(0))
+                .max(usage.blended_total() / 2)
+        })
+        .unwrap_or(0);
+    let estimated_additional_turn_tokens = message_complexity_tokens
+        .max(last_turn_growth_tokens)
+        .clamp(
+            AUTO_CONTEXT_MIN_PROJECTED_TURN_GROWTH_TOKENS,
+            AUTO_CONTEXT_MAX_PROJECTED_TURN_GROWTH_TOKENS,
+        );
+    let projected_post_turn_tokens =
+        tokens_in_context.saturating_add(estimated_additional_turn_tokens);
+
+    AutoContextTurnRisk {
+        estimated_additional_turn_tokens,
+        projected_post_turn_tokens,
+        crosses_standard_limit_now: tokens_in_context >= AUTO_CONTEXT_STANDARD_USAGE_LIMIT_TOKENS,
+        crosses_standard_limit_after_turn: projected_post_turn_tokens
+            >= AUTO_CONTEXT_STANDARD_USAGE_LIMIT_TOKENS,
+        crosses_force_compact_after_turn: projected_post_turn_tokens >= force_compact_threshold,
+        crosses_hard_limit_after_turn: projected_post_turn_tokens >= hard_context_limit,
+    }
+}
+
+fn estimate_text_tokens(text: &str) -> i64 {
+    let byte_count = i64::try_from(text.len()).unwrap_or(i64::MAX);
+    (byte_count.saturating_add(3)) / 4
+}
+
+fn is_obvious_continuation_message(text: &str) -> bool {
+    let lower = text.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+
+    let continuation_prefixes = [
+        "continue",
+        "keep going",
+        "go on",
+        "carry on",
+        "pick up",
+        "resume",
+        "fix that",
+        "fix this",
+        "do that",
+        "do this",
+        "use that",
+        "use this",
+        "can you also",
+        "let's keep",
+        "lets keep",
+    ];
+
+    continuation_prefixes
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
 async fn run_pre_sampling_compact(
     sess: &Arc<Session>,
     turn_context: &Arc<TurnContext>,
+    input: &[UserInput],
 ) -> CodexResult<()> {
     let total_usage_tokens_before_compaction = sess.get_total_token_usage().await;
     maybe_run_previous_model_inline_compact(
@@ -5500,6 +5683,7 @@ async fn run_pre_sampling_compact(
         total_usage_tokens_before_compaction,
     )
     .await?;
+    maybe_run_auto_context_pre_turn_compact(sess, turn_context, input).await?;
     let total_usage_tokens = sess.get_total_token_usage().await;
     let auto_compact_limit = turn_context
         .model_info
@@ -5510,6 +5694,326 @@ async fn run_pre_sampling_compact(
         run_auto_compact(sess, turn_context, InitialContextInjection::DoNotInject).await?;
     }
     Ok(())
+}
+
+async fn maybe_run_auto_context_pre_turn_compact(
+    sess: &Arc<Session>,
+    turn_context: &Arc<TurnContext>,
+    input: &[UserInput],
+) -> CodexResult<()> {
+    if !matches!(
+        crate::models_manager::model_info::effective_context_mode(
+            &turn_context.model_info,
+            turn_context.config.as_ref(),
+        ),
+        ContextMode::Auto
+    ) {
+        return Ok(());
+    }
+
+    let estimated_next_turn_tokens =
+        estimate_next_turn_in_context_tokens(sess, turn_context, input).await?;
+    let immediate_compact_threshold = turn_context
+        .model_info
+        .auto_compact_token_limit()
+        .unwrap_or(i64::MAX);
+    let Some(pressure_band) =
+        auto_context_pressure_band(estimated_next_turn_tokens, immediate_compact_threshold)
+    else {
+        return Ok(());
+    };
+    if estimated_next_turn_tokens >= immediate_compact_threshold {
+        trace!(
+            turn_id = %turn_context.sub_id,
+            estimated_next_turn_tokens,
+            pressure_band = pressure_band.as_str(),
+            "auto-context compacting immediately"
+        );
+        send_context_management_phase(sess, turn_context, ContextManagementPhase::Compacting).await;
+        let result =
+            run_auto_compact(sess, turn_context, InitialContextInjection::DoNotInject).await;
+        send_context_management_phase(sess, turn_context, ContextManagementPhase::Idle).await;
+        return result;
+    }
+
+    let new_user_message = auto_context_new_user_message(input);
+    if should_skip_auto_context_judge_for_continuation(pressure_band, &new_user_message) {
+        trace!(
+            turn_id = %turn_context.sub_id,
+            estimated_next_turn_tokens,
+            pressure_band = pressure_band.as_str(),
+            "auto-context skipped judge for obvious continuation"
+        );
+        return Ok(());
+    }
+
+    send_context_management_phase(sess, turn_context, ContextManagementPhase::CheckingContext)
+        .await;
+    let judge_result = auto_context_judge_decision(
+        sess,
+        turn_context,
+        estimated_next_turn_tokens,
+        immediate_compact_threshold,
+        pressure_band,
+        new_user_message,
+    )
+    .await;
+
+    let should_compact_now = match judge_result {
+        Ok(decision) => {
+            trace!(
+                turn_id = %turn_context.sub_id,
+                estimated_next_turn_tokens,
+                should_compact_now = decision.should_compact_now,
+                continuation_of_previous_thread = decision.continuation_of_previous_thread,
+                recent_context_still_useful = decision.recent_context_still_useful,
+                reason = %decision.reason,
+                "auto-context judge decision"
+            );
+            decision.should_compact_now
+        }
+        Err(err) => {
+            warn!(
+                turn_id = %turn_context.sub_id,
+                estimated_next_turn_tokens,
+                error = %err,
+                "auto-context judge unavailable; continuing without compaction"
+            );
+            false
+        }
+    };
+
+    if should_compact_now {
+        send_context_management_phase(sess, turn_context, ContextManagementPhase::Compacting).await;
+        let result =
+            run_auto_compact(sess, turn_context, InitialContextInjection::DoNotInject).await;
+        send_context_management_phase(sess, turn_context, ContextManagementPhase::Idle).await;
+        return result;
+    }
+
+    send_context_management_phase(sess, turn_context, ContextManagementPhase::Idle).await;
+    Ok(())
+}
+
+async fn send_context_management_phase(
+    sess: &Session,
+    turn_context: &TurnContext,
+    phase: ContextManagementPhase,
+) {
+    sess.send_event(
+        turn_context,
+        EventMsg::ContextManagement(ContextManagementEvent { phase }),
+    )
+    .await;
+}
+
+async fn estimate_next_turn_in_context_tokens(
+    sess: &Arc<Session>,
+    turn_context: &Arc<TurnContext>,
+    input: &[UserInput],
+) -> CodexResult<i64> {
+    let mut history = sess.clone_history().await;
+    let reference_context_item = sess.reference_context_item().await;
+    let context_items = if reference_context_item.is_none() {
+        sess.build_initial_context(turn_context).await
+    } else {
+        sess.build_settings_update_items(reference_context_item.as_ref(), turn_context)
+            .await
+    };
+    if !context_items.is_empty() {
+        history.record_items(&context_items, turn_context.truncation_policy);
+    }
+
+    let input_item: ResponseInputItem = ResponseInputItem::from(input.to_vec());
+    history.record_items(&[input_item.into()], turn_context.truncation_policy);
+    Ok(history.estimate_token_count(turn_context).unwrap_or(0))
+}
+
+fn auto_context_new_user_message(input: &[UserInput]) -> String {
+    input
+        .iter()
+        .filter_map(|item| match item {
+            UserInput::Text { text, .. } => {
+                let trimmed = text.trim();
+                (!trimmed.is_empty()).then_some(trimmed.to_string())
+            }
+            UserInput::Image { .. } => Some("[Image attachment]".to_string()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+async fn auto_context_judge_decision(
+    sess: &Arc<Session>,
+    turn_context: &Arc<TurnContext>,
+    tokens_in_context: i64,
+    force_compact_threshold: i64,
+    pressure_band: AutoContextPressureBand,
+    new_user_message: String,
+) -> CodexResult<AutoContextJudgeDecision> {
+    let history = sess.clone_history().await;
+    let recent_messages: Vec<Value> = history
+        .raw_items()
+        .iter()
+        .rev()
+        .filter_map(|item| match item {
+            ResponseItem::Message { role, content, .. }
+                if role == "user" || role == "assistant" =>
+            {
+                crate::content_items_to_text(content).map(|text| {
+                    serde_json::json!({
+                        "role": role,
+                        "text": text,
+                    })
+                })
+            }
+            _ => None,
+        })
+        .take(AUTO_CONTEXT_RECENT_TURN_LIMIT)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let hard_context_limit = turn_context
+        .model_context_window()
+        .unwrap_or(crate::models_manager::model_info::ONE_MILLION_CONTEXT_WINDOW);
+    let last_token_usage = {
+        let state = sess.state.lock().await;
+        state.token_info().map(|info| info.last_token_usage)
+    };
+    let turn_risk = estimate_auto_context_turn_risk(
+        tokens_in_context,
+        &new_user_message,
+        last_token_usage.as_ref(),
+        force_compact_threshold,
+        hard_context_limit,
+    );
+    let standard_limit_ratio = if AUTO_CONTEXT_STANDARD_USAGE_LIMIT_TOKENS <= 0 {
+        0.0
+    } else {
+        tokens_in_context as f64 / AUTO_CONTEXT_STANDARD_USAGE_LIMIT_TOKENS as f64
+    };
+    let hard_limit_ratio = if hard_context_limit <= 0 {
+        0.0
+    } else {
+        tokens_in_context as f64 / hard_context_limit as f64
+    };
+    let user_payload = serde_json::json!({
+        "tokens_in_context": tokens_in_context,
+        "judge_window": {
+            "start_tokens": AUTO_CONTEXT_SKIP_BELOW_TOKENS,
+            "standard_usage_limit_tokens": AUTO_CONTEXT_STANDARD_USAGE_LIMIT_TOKENS,
+            "force_compact_at_tokens": force_compact_threshold,
+            "hard_context_limit_tokens": hard_context_limit,
+        },
+        "pressure_band": pressure_band.as_str(),
+        "pressure": {
+            "standard_limit_ratio": standard_limit_ratio,
+            "hard_limit_ratio": hard_limit_ratio,
+            "distance_to_standard_limit_tokens": AUTO_CONTEXT_STANDARD_USAGE_LIMIT_TOKENS
+                .saturating_sub(tokens_in_context),
+            "distance_to_force_compact_tokens": force_compact_threshold.saturating_sub(tokens_in_context),
+            "distance_to_hard_limit_tokens": hard_context_limit.saturating_sub(tokens_in_context),
+        },
+        "turn_risk": {
+            "estimated_additional_turn_tokens": turn_risk.estimated_additional_turn_tokens,
+            "projected_post_turn_tokens": turn_risk.projected_post_turn_tokens,
+            "would_cross_standard_limit_now": turn_risk.crosses_standard_limit_now,
+            "would_cross_standard_limit_after_turn": turn_risk.crosses_standard_limit_after_turn,
+            "would_cross_force_compact_after_turn": turn_risk.crosses_force_compact_after_turn,
+            "would_cross_hard_limit_after_turn": turn_risk.crosses_hard_limit_after_turn,
+        },
+        "new_user_message": new_user_message,
+        "recent_messages": recent_messages,
+    });
+    let input_item: ResponseInputItem = ResponseInputItem::from(vec![UserInput::Text {
+        text: serde_json::to_string_pretty(&user_payload)
+            .unwrap_or_else(|_| user_payload.to_string()),
+        text_elements: Vec::new(),
+    }]);
+    let prompt = Prompt {
+        input: vec![input_item.into()],
+        base_instructions: BaseInstructions {
+            text: AUTO_CONTEXT_JUDGE_DEVELOPER_MESSAGE.to_string(),
+        },
+        output_schema: Some(serde_json::json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+                "should_compact_now",
+                "reason",
+                "continuation_of_previous_thread",
+                "recent_context_still_useful"
+            ],
+            "properties": {
+                "should_compact_now": { "type": "boolean" },
+                "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 240
+                },
+                "continuation_of_previous_thread": { "type": "boolean" },
+                "recent_context_still_useful": { "type": "boolean" }
+            }
+        })),
+        ..Default::default()
+    };
+
+    let mut last_error: Option<CodexErr> = None;
+    for model in auto_context_judge_models() {
+        let judge_context = Arc::new(
+            turn_context
+                .with_model(model.to_string(), &sess.services.models_manager)
+                .await,
+        );
+        let response = timeout(AUTO_CONTEXT_JUDGE_TIMEOUT, async {
+            let mut client_session = sess.services.model_client.new_session();
+            let mut stream = client_session
+                .stream(
+                    &prompt,
+                    &judge_context.model_info,
+                    &judge_context.session_telemetry,
+                    Some(ReasoningEffortConfig::Low),
+                    ReasoningSummaryConfig::None,
+                    None,
+                    None,
+                )
+                .await?;
+            let mut assistant_output = String::new();
+            while let Some(event) = stream.next().await {
+                match event? {
+                    ResponseEvent::OutputItemDone(item) => {
+                        if let Some(text) = raw_assistant_output_text_from_item(&item) {
+                            assistant_output.push_str(&text);
+                        }
+                    }
+                    ResponseEvent::Completed { .. } => break,
+                    _ => {}
+                }
+            }
+            serde_json::from_str::<AutoContextJudgeDecision>(&assistant_output).map_err(Into::into)
+        })
+        .await;
+
+        match response {
+            Ok(Ok(decision)) => return Ok(decision),
+            Ok(Err(err)) => {
+                trace!(model, error = %err, "auto-context judge model failed");
+                last_error = Some(err);
+            }
+            Err(_) => {
+                let err =
+                    CodexErr::Stream(format!("auto-context judge timed out for {model}"), None);
+                trace!(model, error = %err, "auto-context judge model timed out");
+                last_error = Some(err);
+            }
+        }
+    }
+
+    Err(last_error.unwrap_or_else(|| {
+        CodexErr::Stream("auto-context judge failed without an error".into(), None)
+    }))
 }
 
 /// Runs pre-sampling compaction against the previous model when switching to a smaller
@@ -6159,6 +6663,7 @@ fn realtime_text_for_event(msg: &EventMsg) -> Option<String> {
         | EventMsg::TurnStarted(_)
         | EventMsg::TurnComplete(_)
         | EventMsg::TokenCount(_)
+        | EventMsg::ContextManagement(_)
         | EventMsg::UserMessage(_)
         | EventMsg::AgentMessageDelta(_)
         | EventMsg::AgentReasoning(_)

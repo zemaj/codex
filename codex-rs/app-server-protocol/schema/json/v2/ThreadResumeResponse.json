@@ -345,6 +345,14 @@
       ],
       "type": "string"
     },
+    "ContextMode": {
+      "enum": [
+        "disabled",
+        "1m",
+        "auto"
+      ],
+      "type": "string"
+    },
     "DynamicToolCallOutputContentItem": {
       "oneOf": [
         {
@@ -1928,6 +1936,16 @@
   "properties": {
     "approvalPolicy": {
       "$ref": "#/definitions/AskForApproval"
+    },
+    "contextMode": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/ContextMode"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "cwd": {
       "type": "string"

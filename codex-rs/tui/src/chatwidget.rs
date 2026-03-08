@@ -81,6 +81,7 @@ use codex_protocol::account::PlanType;
 use codex_protocol::approvals::ElicitationRequestEvent;
 use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::config_types::CollaborationModeMask;
+use codex_protocol::config_types::ContextMode;
 use codex_protocol::config_types::ModeKind;
 use codex_protocol::config_types::Personality;
 use codex_protocol::config_types::ServiceTier;
@@ -101,6 +102,8 @@ use codex_protocol::protocol::AgentReasoningRawContentEvent;
 use codex_protocol::protocol::ApplyPatchApprovalRequestEvent;
 use codex_protocol::protocol::BackgroundEventEvent;
 use codex_protocol::protocol::CodexErrorInfo;
+use codex_protocol::protocol::ContextManagementEvent;
+use codex_protocol::protocol::ContextManagementPhase;
 use codex_protocol::protocol::CreditsSnapshot;
 use codex_protocol::protocol::DeprecationNoticeEvent;
 use codex_protocol::protocol::ErrorEvent;
@@ -564,6 +567,7 @@ pub(crate) struct ChatWidget {
     session_header: SessionHeader,
     initial_user_message: Option<UserMessage>,
     token_info: Option<TokenUsageInfo>,
+    auto_context_phase: Option<ContextManagementPhase>,
     rate_limit_snapshots_by_limit_id: BTreeMap<String, RateLimitSnapshotDisplay>,
     plan_type: Option<PlanType>,
     rate_limit_warnings: RateLimitWarningState,
@@ -1188,6 +1192,12 @@ impl ChatWidget {
         self.current_rollout_path = event.rollout_path.clone();
         self.current_cwd = Some(event.cwd.clone());
         self.config.cwd = event.cwd.clone();
+        self.config.context_mode = event.context_mode;
+        self.bottom_pane
+            .set_context_mode(self.footer_context_mode());
+        if !matches!(event.context_mode, Some(ContextMode::Auto)) {
+            self.set_auto_context_phase(None);
+        }
         if let Err(err) = self
             .config
             .permissions
@@ -1742,6 +1752,13 @@ impl ChatWidget {
                     self.token_info = None;
                 }
             }
+        }
+    }
+
+    fn on_context_management(&mut self, event: ContextManagementEvent) {
+        match event.phase {
+            ContextManagementPhase::Idle => self.set_auto_context_phase(None),
+            phase => self.set_auto_context_phase(Some(phase)),
         }
     }
 
@@ -3107,6 +3124,7 @@ impl ChatWidget {
             session_header: SessionHeader::new(header_model),
             initial_user_message,
             token_info: None,
+            auto_context_phase: None,
             rate_limit_snapshots_by_limit_id: BTreeMap::new(),
             plan_type: None,
             rate_limit_warnings: RateLimitWarningState::default(),
@@ -3186,6 +3204,9 @@ impl ChatWidget {
         widget
             .bottom_pane
             .set_status_line_enabled(!widget.configured_status_line_items().is_empty());
+        widget
+            .bottom_pane
+            .set_context_mode(widget.footer_context_mode());
         widget.bottom_pane.set_collaboration_modes_enabled(true);
         widget.sync_fast_command_enabled();
         widget.sync_personality_command_enabled();
@@ -3289,6 +3310,7 @@ impl ChatWidget {
             session_header: SessionHeader::new(header_model),
             initial_user_message,
             token_info: None,
+            auto_context_phase: None,
             rate_limit_snapshots_by_limit_id: BTreeMap::new(),
             plan_type: None,
             rate_limit_warnings: RateLimitWarningState::default(),
@@ -3463,6 +3485,7 @@ impl ChatWidget {
             session_header: SessionHeader::new(header_model),
             initial_user_message,
             token_info: None,
+            auto_context_phase: None,
             rate_limit_snapshots_by_limit_id: BTreeMap::new(),
             plan_type: None,
             rate_limit_warnings: RateLimitWarningState::default(),
@@ -3846,6 +3869,9 @@ impl ChatWidget {
             }
             SlashCommand::Model => {
                 self.open_model_popup();
+            }
+            SlashCommand::Context => {
+                self.open_context_mode_popup();
             }
             SlashCommand::Fast => {
                 let next_tier = if matches!(self.config.service_tier, Some(ServiceTier::Fast)) {
@@ -4741,9 +4767,13 @@ impl ChatWidget {
                     self.on_task_started();
                 }
             }
+            EventMsg::ContextManagement(event) => self.on_context_management(event),
             EventMsg::TurnComplete(TurnCompleteEvent {
                 last_agent_message, ..
-            }) => self.on_task_complete(last_agent_message, from_replay),
+            }) => {
+                self.set_auto_context_phase(None);
+                self.on_task_complete(last_agent_message, from_replay)
+            }
             EventMsg::TokenCount(ev) => {
                 self.set_token_info(ev.info);
                 self.on_rate_limit_snapshot(ev.rate_limits);
@@ -4766,6 +4796,7 @@ impl ChatWidget {
                         }
                     }
                 } else {
+                    self.set_auto_context_phase(None);
                     self.on_error(message);
                 }
             }
@@ -4773,14 +4804,17 @@ impl ChatWidget {
             EventMsg::McpStartupComplete(ev) => self.on_mcp_startup_complete(ev),
             EventMsg::TurnAborted(ev) => match ev.reason {
                 TurnAbortReason::Interrupted => {
+                    self.set_auto_context_phase(None);
                     self.on_interrupted_turn(ev.reason);
                 }
                 TurnAbortReason::Replaced => {
+                    self.set_auto_context_phase(None);
                     self.pending_steers.clear();
                     self.refresh_pending_input_preview();
                     self.on_error("Turn aborted: replaced by a new task".to_owned())
                 }
                 TurnAbortReason::ReviewEnded => {
+                    self.set_auto_context_phase(None);
                     self.on_interrupted_turn(ev.reason);
                 }
             },
@@ -5600,6 +5634,7 @@ impl ChatWidget {
                 effort: Some(Some(default_effort)),
                 summary: None,
                 service_tier: None,
+                context_mode: None,
                 collaboration_mode: None,
                 personality: None,
             }));
@@ -5720,6 +5755,7 @@ impl ChatWidget {
                         effort: None,
                         summary: None,
                         service_tier: None,
+                        context_mode: None,
                         collaboration_mode: None,
                         windows_sandbox_level: None,
                         personality: Some(personality),
@@ -5908,10 +5944,11 @@ impl ChatWidget {
 
     fn model_menu_header(&self, title: &str, subtitle: &str) -> Box<dyn Renderable> {
         let title = title.to_string();
-        let subtitle = subtitle.to_string();
         let mut header = ColumnRenderable::new();
         header.push(Line::from(title.bold()));
-        header.push(Line::from(subtitle.dim()));
+        for line in subtitle.lines() {
+            header.push(Line::from(line.to_string().dim()));
+        }
         if let Some(warning) = self.model_menu_warning_line() {
             header.push(warning);
         }
@@ -6637,6 +6674,7 @@ impl ChatWidget {
                 effort: None,
                 summary: None,
                 service_tier: None,
+                context_mode: None,
                 collaboration_mode: None,
                 personality: None,
             }));
@@ -7269,6 +7307,116 @@ impl ChatWidget {
         self.config.service_tier = service_tier;
     }
 
+    pub(crate) fn set_context_mode(&mut self, context_mode: Option<ContextMode>) {
+        self.config.context_mode = context_mode;
+        if !matches!(context_mode, Some(ContextMode::Auto)) {
+            self.set_auto_context_phase(None);
+        }
+        self.bottom_pane
+            .set_context_mode(self.footer_context_mode());
+    }
+
+    pub(crate) fn current_context_mode(&self) -> Option<ContextMode> {
+        self.config.context_mode
+    }
+
+    fn current_model_supports_context_mode(&self) -> bool {
+        self.current_model().starts_with("gpt-5.4")
+    }
+
+    fn footer_context_mode(&self) -> Option<ContextMode> {
+        if !self.current_model_supports_context_mode() {
+            return None;
+        }
+
+        match self.current_context_mode() {
+            Some(ContextMode::OneMillion | ContextMode::Auto) => self.current_context_mode(),
+            Some(ContextMode::Disabled) | None => None,
+        }
+    }
+
+    pub(crate) fn open_context_mode_popup(&mut self) {
+        if !self.is_session_configured() {
+            self.add_info_message(
+                "Context selection is disabled until startup completes.".to_string(),
+                None,
+            );
+            return;
+        }
+
+        let current = self.current_context_mode();
+        let current_model = self.current_model().to_string();
+        let supports_context_mode = self.current_model_supports_context_mode();
+        let items = [
+            (
+                ContextMode::Disabled,
+                "Standard",
+                "Use the model's standard context window and compaction behavior.",
+            ),
+            (
+                ContextMode::OneMillion,
+                "1M",
+                "Force 1M context on supported models such as gpt-5.4.",
+            ),
+            (
+                ContextMode::Auto,
+                "1M Auto",
+                "Use 1M context on supported models and compact only when needed.",
+            ),
+        ]
+        .into_iter()
+        .map(|(context_mode, name, description)| {
+            let actions: Vec<SelectionAction> = vec![Box::new(move |tx| {
+                tx.send(AppEvent::UpdateContextMode(Some(context_mode)));
+                tx.send(AppEvent::CodexOp(Op::OverrideTurnContext {
+                    cwd: None,
+                    approval_policy: None,
+                    sandbox_policy: None,
+                    windows_sandbox_level: None,
+                    model: None,
+                    effort: None,
+                    summary: None,
+                    service_tier: None,
+                    context_mode: Some(Some(context_mode)),
+                    collaboration_mode: None,
+                    personality: None,
+                }));
+                tx.send(AppEvent::PersistContextModeSelection {
+                    context_mode: Some(context_mode),
+                });
+            })];
+            SelectionItem {
+                name: name.to_string(),
+                description: Some(description.to_string()),
+                is_current: current.unwrap_or(ContextMode::Disabled) == context_mode,
+                actions,
+                dismiss_on_select: true,
+                ..Default::default()
+            }
+        })
+        .collect();
+
+        let subtitle = if supports_context_mode {
+            "Choose Standard, 1M, or 1M Auto for future turns.".to_string()
+        } else {
+            format!(
+                "Choose Standard, 1M, or 1M Auto for future turns.\nCurrent model: {current_model}\nApplies only on supported models such as gpt-5.4."
+            )
+        };
+        let header = self.model_menu_header("Select Context Mode", &subtitle);
+        self.bottom_pane.show_selection_view(SelectionViewParams {
+            footer_hint: Some(standard_popup_hint_line()),
+            items,
+            header,
+            ..Default::default()
+        });
+    }
+
+    fn set_auto_context_phase(&mut self, phase: Option<ContextManagementPhase>) {
+        self.auto_context_phase = phase;
+        self.bottom_pane.set_auto_context_phase(phase);
+    }
+
     pub(crate) fn current_service_tier(&self) -> Option<ServiceTier> {
         self.config.service_tier
     }
@@ -7313,6 +7461,11 @@ impl ChatWidget {
             mask.model = Some(model.to_string());
         }
         self.refresh_model_display();
+        if !self.current_model_supports_context_mode() {
+            self.set_auto_context_phase(None);
+        }
+        self.bottom_pane
+            .set_context_mode(self.footer_context_mode());
     }
 
     fn set_service_tier_selection(&mut self, service_tier: Option<ServiceTier>) {
@@ -7327,6 +7480,7 @@ impl ChatWidget {
                 effort: None,
                 summary: None,
                 service_tier: Some(service_tier),
+                context_mode: None,
                 collaboration_mode: None,
                 personality: None,
             }));

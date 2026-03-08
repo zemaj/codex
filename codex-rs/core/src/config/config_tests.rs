@@ -3031,6 +3031,7 @@ fn test_precedence_fixture_with_o3_profile() -> std::io::Result<()> {
             model_context_window: None,
             model_auto_compact_token_limit: None,
             service_tier: None,
+            context_mode: None,
             model_provider_id: "openai".to_string(),
             model_provider: fixture.openai_provider.clone(),
             permissions: Permissions {
@@ -3165,6 +3166,7 @@ fn test_precedence_fixture_with_gpt3_profile() -> std::io::Result<()> {
         model_context_window: None,
         model_auto_compact_token_limit: None,
         service_tier: None,
+        context_mode: None,
         model_provider_id: "openai-custom".to_string(),
         model_provider: fixture.openai_custom_provider.clone(),
         permissions: Permissions {
@@ -3297,6 +3299,7 @@ fn test_precedence_fixture_with_zdr_profile() -> std::io::Result<()> {
         model_context_window: None,
         model_auto_compact_token_limit: None,
         service_tier: None,
+        context_mode: None,
         model_provider_id: "openai".to_string(),
         model_provider: fixture.openai_provider.clone(),
         permissions: Permissions {
@@ -3415,6 +3418,7 @@ fn test_precedence_fixture_with_gpt5_profile() -> std::io::Result<()> {
         model_context_window: None,
         model_auto_compact_token_limit: None,
         service_tier: None,
+        context_mode: None,
         model_provider_id: "openai".to_string(),
         model_provider: fixture.openai_provider.clone(),
         permissions: Permissions {
@@ -4570,4 +4574,53 @@ fn test_tui_notification_method() {
     let parsed: RootTomlTest =
         toml::from_str(toml).expect("deserialize notification_method=\"bel\"");
     assert_eq!(parsed.tui.notification_method, NotificationMethod::Bel);
+}
+
+#[test]
+fn config_toml_parses_context_mode() {
+    let parsed: ConfigToml = toml::from_str(
+        r#"
+context_mode = "auto"
+
+[profiles.dev]
+context_mode = "1m"
+"#,
+    )
+    .expect("parse config");
+
+    assert_eq!(parsed.context_mode, Some(ContextMode::Auto));
+    assert_eq!(
+        parsed
+            .profiles
+            .get("dev")
+            .and_then(|profile| profile.context_mode),
+        Some(ContextMode::OneMillion)
+    );
+}
+
+#[test]
+fn profile_context_mode_overrides_root_context_mode() {
+    let mut profiles = HashMap::new();
+    profiles.insert(
+        "dev".to_string(),
+        ConfigProfile {
+            context_mode: Some(ContextMode::OneMillion),
+            ..Default::default()
+        },
+    );
+
+    let tmp = tempdir().expect("tmpdir");
+    let config = Config::load_from_base_config_with_overrides(
+        ConfigToml {
+            context_mode: Some(ContextMode::Auto),
+            profile: Some("dev".to_string()),
+            profiles,
+            ..Default::default()
+        },
+        ConfigOverrides::default(),
+        tmp.path().to_path_buf(),
+    )
+    .expect("load config");
+
+    assert_eq!(config.context_mode, Some(ContextMode::OneMillion));
 }

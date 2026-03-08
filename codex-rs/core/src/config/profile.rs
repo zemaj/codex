@@ -6,6 +6,7 @@ use serde::Serialize;
 use crate::config::types::Personality;
 use crate::config::types::WindowsToml;
 use crate::protocol::AskForApproval;
+use codex_protocol::config_types::ContextMode;
 use codex_protocol::config_types::ReasoningSummary;
 use codex_protocol::config_types::SandboxMode;
 use codex_protocol::config_types::ServiceTier;
@@ -20,6 +21,7 @@ use codex_protocol::openai_models::ReasoningEffort;
 pub struct ConfigProfile {
     pub model: Option<String>,
     pub service_tier: Option<ServiceTier>,
+    pub context_mode: Option<ContextMode>,
     /// The key in the `model_providers` map identifying the
     /// [`ModelProviderInfo`] to use.
     pub model_provider: Option<String>,

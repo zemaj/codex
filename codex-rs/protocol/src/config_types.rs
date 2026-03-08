@@ -121,6 +121,21 @@ pub enum ServiceTier {
     Flex,
 }
 
+#[derive(
+    Debug, Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Display, JsonSchema, TS,
+)]
+#[serde(rename_all = "lowercase")]
+#[strum(serialize_all = "lowercase")]
+pub enum ContextMode {
+    #[default]
+    Disabled,
+    #[serde(rename = "1m")]
+    #[ts(rename = "1m")]
+    #[strum(serialize = "1m")]
+    OneMillion,
+    Auto,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Display, JsonSchema, TS)]
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase")]

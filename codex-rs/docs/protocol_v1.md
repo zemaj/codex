@@ -71,9 +71,11 @@ For complete documentation of the `Op` and `EventMsg` variants, refer to [protoc
   - `Op::ExecApproval` – Approve or deny code execution
   - `Op::UserInputAnswer` – Provide answers for a `request_user_input` tool call
   - `Op::ListSkills` – Request skills for one or more cwd values (optionally `force_reload`)
-  - `Op::UserTurn` and `Op::OverrideTurnContext` accept an optional `personality` override that updates the model’s communication style
+  - `Op::UserTurn` accepts an optional `personality` override that updates the model’s communication style
+  - `Op::OverrideTurnContext` accepts optional `personality` and `context_mode` overrides that update future-turn communication style and context behavior
 
 Valid `personality` values are `friendly`, `pragmatic`, and `none`. When `none` is selected, the personality placeholder is replaced with an empty string.
+Valid `context_mode` values are `disabled`, `1m`, and `auto`.
 
 - `EventMsg`
   - `EventMsg::AgentMessage` – Messages from the `Model`
@@ -83,6 +85,7 @@ Valid `personality` values are `friendly`, `pragmatic`, and `none`. When `none` 
   - `EventMsg::RequestUserInput` – Request user input for a tool call (questions can include options plus `isOther` to add a free-form choice)
   - `EventMsg::TurnStarted` – Turn start metadata including `model_context_window` and `collaboration_mode_kind`
   - `EventMsg::TurnComplete` – A turn completed successfully
+  - `EventMsg::ContextManagement` – Context-management status updates for automatic 1M context checks and compaction
   - `EventMsg::Error` – A turn stopped with an error
   - `EventMsg::Warning` – A non-fatal warning that the client should surface to the user
   - `EventMsg::TurnComplete` – Contains a `response_id` bookmark for last `response_id` executed by the turn. This can be used to continue the turn at a later point in time, perhaps with additional user input.

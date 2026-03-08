@@ -90,6 +90,14 @@ mod tests {
     }
 
     #[test]
+    fn context_command_resolves_for_dispatch() {
+        assert_eq!(
+            find_builtin_command("context", all_enabled_flags()),
+            Some(SlashCommand::Context)
+        );
+    }
+
+    #[test]
     fn realtime_command_is_hidden_when_realtime_is_disabled() {
         let mut flags = all_enabled_flags();
         flags.realtime_conversation_enabled = false;

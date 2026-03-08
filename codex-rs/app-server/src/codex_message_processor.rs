@@ -230,6 +230,7 @@ use codex_login::ShutdownHandle;
 use codex_login::run_login_server;
 use codex_protocol::ThreadId;
 use codex_protocol::config_types::CollaborationMode;
+use codex_protocol::config_types::ContextMode;
 use codex_protocol::config_types::ForcedLoginMethod;
 use codex_protocol::config_types::Personality;
 use codex_protocol::config_types::WindowsSandboxLevel;
@@ -1594,6 +1595,7 @@ impl CodexMessageProcessor {
             model,
             model_provider,
             service_tier,
+            context_mode,
             cwd,
             approval_policy,
             sandbox,
@@ -1612,6 +1614,7 @@ impl CodexMessageProcessor {
             model,
             model_provider,
             service_tier,
+            context_mode,
             cwd,
             approval_policy,
             sandbox,
@@ -1767,6 +1770,7 @@ impl CodexMessageProcessor {
                     model: config_snapshot.model,
                     model_provider: config_snapshot.model_provider_id,
                     service_tier: config_snapshot.service_tier,
+                    context_mode: config_snapshot.context_mode,
                     cwd: config_snapshot.cwd,
                     approval_policy: config_snapshot.approval_policy.into(),
                     sandbox: config_snapshot.sandbox_policy.into(),
@@ -1804,6 +1808,7 @@ impl CodexMessageProcessor {
         model: Option<String>,
         model_provider: Option<String>,
         service_tier: Option<Option<codex_protocol::config_types::ServiceTier>>,
+        context_mode: Option<Option<ContextMode>>,
         cwd: Option<String>,
         approval_policy: Option<codex_app_server_protocol::AskForApproval>,
         sandbox: Option<SandboxMode>,
@@ -1815,6 +1820,7 @@ impl CodexMessageProcessor {
             model,
             model_provider,
             service_tier,
+            context_mode,
             cwd: cwd.map(PathBuf::from),
             approval_policy: approval_policy
                 .map(codex_app_server_protocol::AskForApproval::to_core),
@@ -2921,6 +2927,7 @@ impl CodexMessageProcessor {
             model,
             model_provider,
             service_tier,
+            context_mode,
             cwd,
             approval_policy,
             sandbox,
@@ -2954,6 +2961,7 @@ impl CodexMessageProcessor {
             model,
             model_provider,
             service_tier,
+            context_mode,
             cwd,
             approval_policy,
             sandbox,
@@ -2988,6 +2996,7 @@ impl CodexMessageProcessor {
         let fallback_model_provider = config.model_provider_id.clone();
         let response_history = thread_history.clone();
 
+        let context_mode = config.context_mode;
         match self
             .thread_manager
             .resume_thread_with_history(
@@ -3056,6 +3065,7 @@ impl CodexMessageProcessor {
                     model: session_configured.model,
                     model_provider: session_configured.model_provider_id,
                     service_tier: session_configured.service_tier,
+                    context_mode,
                     cwd: session_configured.cwd,
                     approval_policy: session_configured.approval_policy.into(),
                     sandbox: session_configured.sandbox_policy.into(),
@@ -3395,6 +3405,7 @@ impl CodexMessageProcessor {
             model,
             model_provider,
             service_tier,
+            context_mode,
             cwd,
             approval_policy,
             sandbox,
@@ -3476,6 +3487,7 @@ impl CodexMessageProcessor {
             model,
             model_provider,
             service_tier,
+            context_mode,
             cwd,
             approval_policy,
             sandbox,
@@ -3508,6 +3520,7 @@ impl CodexMessageProcessor {
 
         let fallback_model_provider = config.model_provider_id.clone();
 
+        let context_mode = config.context_mode;
         let NewThread {
             thread_id,
             session_configured,
@@ -3618,6 +3631,7 @@ impl CodexMessageProcessor {
             model: session_configured.model,
             model_provider: session_configured.model_provider_id,
             service_tier: session_configured.service_tier,
+            context_mode,
             cwd: session_configured.cwd,
             approval_policy: session_configured.approval_policy.into(),
             sandbox: session_configured.sandbox_policy.into(),
@@ -5341,6 +5355,7 @@ impl CodexMessageProcessor {
             || params.sandbox_policy.is_some()
             || params.model.is_some()
             || params.service_tier.is_some()
+            || params.context_mode.is_some()
             || params.effort.is_some()
             || params.summary.is_some()
             || collaboration_mode.is_some()
@@ -5358,6 +5373,7 @@ impl CodexMessageProcessor {
                     effort: params.effort.map(Some),
                     summary: params.summary,
                     service_tier: params.service_tier,
+                    context_mode: params.context_mode,
                     collaboration_mode,
                     personality: params.personality,
                 })
@@ -6600,6 +6616,7 @@ async fn handle_pending_thread_resume_request(
         model,
         model_provider_id,
         service_tier,
+        context_mode,
         approval_policy,
         sandbox_policy,
         cwd,
@@ -6611,6 +6628,7 @@ async fn handle_pending_thread_resume_request(
         model,
         model_provider: model_provider_id,
         service_tier,
+        context_mode,
         cwd,
         approval_policy: approval_policy.into(),
         sandbox: sandbox_policy.into(),
@@ -6715,6 +6733,14 @@ fn collect_resume_override_mismatches(
         mismatch_details.push(format!(
             "service_tier requested={requested_service_tier:?} active={:?}",
             config_snapshot.service_tier
+        ));
+    }
+    if let Some(requested_context_mode) = request.context_mode.as_ref()
+        && requested_context_mode != &config_snapshot.context_mode
+    {
+        mismatch_details.push(format!(
+            "context_mode requested={requested_context_mode:?} active={:?}",
+            config_snapshot.context_mode
         ));
     }
     if let Some(requested_cwd) = request.cwd.as_deref() {
@@ -7521,6 +7547,7 @@ mod tests {
             model: None,
             model_provider: None,
             service_tier: Some(Some(codex_protocol::config_types::ServiceTier::Fast)),
+            context_mode: Some(Some(ContextMode::Auto)),
             cwd: None,
             approval_policy: None,
             sandbox: None,
@@ -7534,6 +7561,7 @@ mod tests {
             model: "gpt-5".to_string(),
             model_provider_id: "openai".to_string(),
             service_tier: Some(codex_protocol::config_types::ServiceTier::Flex),
+            context_mode: Some(ContextMode::OneMillion),
             approval_policy: codex_protocol::protocol::AskForApproval::OnRequest,
             sandbox_policy: codex_protocol::protocol::SandboxPolicy::DangerFullAccess,
             cwd: PathBuf::from("/tmp"),
@@ -7545,7 +7573,10 @@ mod tests {
 
         assert_eq!(
             collect_resume_override_mismatches(&request, &config_snapshot),
-            vec!["service_tier requested=Some(Fast) active=Some(Flex)".to_string()]
+            vec![
+                "service_tier requested=Some(Fast) active=Some(Flex)".to_string(),
+                "context_mode requested=Some(Auto) active=Some(OneMillion)".to_string(),
+            ]
         );
     }
 

@@ -943,6 +943,88 @@ async fn recompute_token_usage_updates_model_context_window() {
     assert_eq!(actual.model_context_window, Some(128_000));
 }
 
+#[test]
+fn auto_context_judge_prefers_primary_then_fallback() {
+    assert_eq!(
+        auto_context_judge_models(),
+        [
+            AUTO_CONTEXT_JUDGE_PRIMARY_MODEL,
+            AUTO_CONTEXT_JUDGE_FALLBACK_MODEL,
+        ]
+    );
+}
+
+#[test]
+fn auto_context_judge_instructions_reference_schema_fields() {
+    assert!(AUTO_CONTEXT_JUDGE_DEVELOPER_MESSAGE.contains("should_compact_now=false"));
+    assert!(AUTO_CONTEXT_JUDGE_DEVELOPER_MESSAGE.contains("should_compact_now=true"));
+    assert!(
+        AUTO_CONTEXT_JUDGE_DEVELOPER_MESSAGE
+            .contains("Return strict JSON only that matches the provided schema.")
+    );
+}
+
+#[test]
+fn continuation_short_circuits_medium_pressure_auto_judge() {
+    assert!(should_skip_auto_context_judge_for_continuation(
+        AutoContextPressureBand::Medium,
+        "continue with the previous fix and keep going",
+    ));
+    assert!(!should_skip_auto_context_judge_for_continuation(
+        AutoContextPressureBand::High,
+        "continue with the previous fix and keep going",
+    ));
+}
+
+#[test]
+fn generic_prefixes_do_not_count_as_obvious_continuations() {
+    assert!(!is_obvious_continuation_message(
+        "now start investigating a different production issue",
+    ));
+    assert!(!is_obvious_continuation_message(
+        "also switch to documenting the app-server API",
+    ));
+    assert!(!is_obvious_continuation_message(
+        "next debug a separate flaky test",
+    ));
+}
+
+#[test]
+fn auto_context_turn_risk_flags_standard_limit_pressure() {
+    let risk = estimate_auto_context_turn_risk(
+        290_000,
+        "continue fixing the active bug and update the tests",
+        None,
+        900_000,
+        crate::models_manager::model_info::ONE_MILLION_CONTEXT_WINDOW,
+    );
+
+    assert!(risk.crosses_standard_limit_after_turn);
+    assert!(!risk.crosses_hard_limit_after_turn);
+    assert!(risk.projected_post_turn_tokens > 290_000);
+}
+
+#[test]
+fn auto_context_turn_risk_flags_force_compact_pressure() {
+    let risk = estimate_auto_context_turn_risk(
+        875_000,
+        "continue",
+        Some(&TokenUsage {
+            input_tokens: 20_000,
+            cached_input_tokens: 0,
+            output_tokens: 80_000,
+            reasoning_output_tokens: 10_000,
+            total_tokens: 110_000,
+        }),
+        900_000,
+        crate::models_manager::model_info::ONE_MILLION_CONTEXT_WINDOW,
+    );
+
+    assert!(risk.crosses_standard_limit_now);
+    assert!(risk.crosses_force_compact_after_turn);
+    assert!(!risk.crosses_hard_limit_after_turn);
+}
+
 #[tokio::test]
 async fn record_initial_history_reconstructs_forked_transcript() {
     let (session, turn_context) = make_session_and_context().await;
@@ -1408,6 +1490,7 @@ async fn set_rate_limits_retains_previous_credits() {
         developer_instructions: config.developer_instructions.clone(),
         user_instructions: config.user_instructions.clone(),
         service_tier: None,
+        context_mode: None,
         personality: config.personality,
         base_instructions: config
             .base_instructions
@@ -1502,6 +1585,7 @@ async fn set_rate_limits_updates_plan_type_when_present() {
         developer_instructions: config.developer_instructions.clone(),
         user_instructions: config.user_instructions.clone(),
         service_tier: None,
+        context_mode: None,
         personality: config.personality,
         base_instructions: config
             .base_instructions
@@ -1854,6 +1938,7 @@ pub(crate) async fn make_session_configuration_for_tests() -> SessionConfigurati
         developer_instructions: config.developer_instructions.clone(),
         user_instructions: config.user_instructions.clone(),
         service_tier: None,
+        context_mode: None,
         personality: config.personality,
         base_instructions: config
             .base_instructions
@@ -1911,6 +1996,7 @@ async fn session_new_fails_when_zsh_fork_enabled_without_zsh_path() {
         developer_instructions: config.developer_instructions.clone(),
         user_instructions: config.user_instructions.clone(),
         service_tier: None,
+        context_mode: None,
         personality: config.personality,
         base_instructions: config
             .base_instructions
@@ -2001,6 +2087,7 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
         developer_instructions: config.developer_instructions.clone(),
         user_instructions: config.user_instructions.clone(),
         service_tier: None,
+        context_mode: None,
         personality: config.personality,
         base_instructions: config
             .base_instructions
@@ -2406,6 +2493,7 @@ pub(crate) async fn make_session_and_context_with_dynamic_tools_and_rx(
         developer_instructions: config.developer_instructions.clone(),
         user_instructions: config.user_instructions.clone(),
         service_tier: None,
+        context_mode: None,
         personality: config.personality,
         base_instructions: config
             .base_instructions

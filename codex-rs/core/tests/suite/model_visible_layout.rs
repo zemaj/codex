@@ -448,6 +448,7 @@ async fn snapshot_model_visible_layout_resume_override_matches_rollout_model() -
             effort: None,
             summary: None,
             service_tier: None,
+            context_mode: None,
             collaboration_mode: None,
             personality: None,
         })

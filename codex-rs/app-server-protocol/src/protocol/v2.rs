@@ -14,6 +14,7 @@ use codex_protocol::approvals::NetworkPolicyAmendment as CoreNetworkPolicyAmendm
 use codex_protocol::approvals::NetworkPolicyRuleAction as CoreNetworkPolicyRuleAction;
 use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::config_types::CollaborationModeMask as CoreCollaborationModeMask;
+use codex_protocol::config_types::ContextMode;
 use codex_protocol::config_types::ForcedLoginMethod;
 use codex_protocol::config_types::ModeKind;
 use codex_protocol::config_types::Personality;
@@ -397,6 +398,7 @@ pub struct ProfileV2 {
     pub model_provider: Option<String>,
     pub approval_policy: Option<AskForApproval>,
     pub service_tier: Option<ServiceTier>,
+    pub context_mode: Option<ContextMode>,
     pub model_reasoning_effort: Option<ReasoningEffort>,
     pub model_reasoning_summary: Option<ReasoningSummary>,
     pub model_verbosity: Option<Verbosity>,
@@ -509,6 +511,7 @@ pub struct Config {
     pub model_reasoning_summary: Option<ReasoningSummary>,
     pub model_verbosity: Option<Verbosity>,
     pub service_tier: Option<ServiceTier>,
+    pub context_mode: Option<ContextMode>,
     pub analytics: Option<AnalyticsConfig>,
     #[experimental("config/read.apps")]
     #[serde(default)]
@@ -1847,6 +1850,14 @@ pub struct ThreadStartParams {
     )]
     #[ts(optional = nullable)]
     pub service_tier: Option<Option<ServiceTier>>,
+    #[serde(
+        default,
+        deserialize_with = "super::serde_helpers::deserialize_double_option",
+        serialize_with = "super::serde_helpers::serialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional = nullable)]
+    pub context_mode: Option<Option<ContextMode>>,
     #[ts(optional = nullable)]
     pub cwd: Option<String>,
     #[ts(optional = nullable)]
@@ -1910,6 +1921,7 @@ pub struct ThreadStartResponse {
     pub model: String,
     pub model_provider: String,
     pub service_tier: Option<ServiceTier>,
+    pub context_mode: Option<ContextMode>,
     pub cwd: PathBuf,
     pub approval_policy: AskForApproval,
     pub sandbox: SandboxPolicy,
@@ -1959,6 +1971,14 @@ pub struct ThreadResumeParams {
     )]
     #[ts(optional = nullable)]
     pub service_tier: Option<Option<ServiceTier>>,
+    #[serde(
+        default,
+        deserialize_with = "super::serde_helpers::deserialize_double_option",
+        serialize_with = "super::serde_helpers::serialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional = nullable)]
+    pub context_mode: Option<Option<ContextMode>>,
     #[ts(optional = nullable)]
     pub cwd: Option<String>,
     #[ts(optional = nullable)]
@@ -1988,6 +2008,7 @@ pub struct ThreadResumeResponse {
     pub model: String,
     pub model_provider: String,
     pub service_tier: Option<ServiceTier>,
+    pub context_mode: Option<ContextMode>,
     pub cwd: PathBuf,
     pub approval_policy: AskForApproval,
     pub sandbox: SandboxPolicy,
@@ -2028,6 +2049,14 @@ pub struct ThreadForkParams {
     )]
     #[ts(optional = nullable)]
     pub service_tier: Option<Option<ServiceTier>>,
+    #[serde(
+        default,
+        deserialize_with = "super::serde_helpers::deserialize_double_option",
+        serialize_with = "super::serde_helpers::serialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional = nullable)]
+    pub context_mode: Option<Option<ContextMode>>,
     #[ts(optional = nullable)]
     pub cwd: Option<String>,
     #[ts(optional = nullable)]
@@ -2055,6 +2084,7 @@ pub struct ThreadForkResponse {
     pub model: String,
     pub model_provider: String,
     pub service_tier: Option<ServiceTier>,
+    pub context_mode: Option<ContextMode>,
     pub cwd: PathBuf,
     pub approval_policy: AskForApproval,
     pub sandbox: SandboxPolicy,
@@ -3039,6 +3069,15 @@ pub struct TurnStartParams {
     )]
     #[ts(optional = nullable)]
     pub service_tier: Option<Option<ServiceTier>>,
+    /// Override the context mode for this turn and subsequent turns.
+    #[serde(
+        default,
+        deserialize_with = "super::serde_helpers::deserialize_double_option",
+        serialize_with = "super::serde_helpers::serialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional = nullable)]
+    pub context_mode: Option<Option<ContextMode>>,
     /// Override the reasoning effort for this turn and subsequent turns.
     #[ts(optional = nullable)]
     pub effort: Option<ReasoningEffort>,
@@ -5576,6 +5615,7 @@ mod tests {
             sandbox_policy: None,
             model: None,
             service_tier: None,
+            context_mode: None,
             effort: None,
             summary: None,
             output_schema: None,
@@ -5585,5 +5625,42 @@ mod tests {
         let serialized_without_override =
             serde_json::to_value(&without_override).expect("params should serialize");
         assert_eq!(serialized_without_override.get("serviceTier"), None);
+    }
+
+    #[test]
+    fn thread_resume_params_preserve_explicit_null_context_mode() {
+        let params: ThreadResumeParams = serde_json::from_value(json!({
+            "threadId": "thread_123",
+            "contextMode": null
+        }))
+        .expect("params should deserialize");
+        assert_eq!(params.context_mode, Some(None));
+
+        let serialized = serde_json::to_value(&params).expect("params should serialize");
+        assert_eq!(
+            serialized.get("contextMode"),
+            Some(&serde_json::Value::Null)
+        );
+
+        let serialized_without_override =
+            serde_json::to_value(ThreadResumeParams::default()).expect("params should serialize");
+        assert_eq!(serialized_without_override.get("contextMode"), None);
+    }
+
+    #[test]
+    fn turn_start_params_preserve_explicit_null_context_mode() {
+        let params: TurnStartParams = serde_json::from_value(json!({
+            "threadId": "thread_123",
+            "input": [],
+            "contextMode": null
+        }))
+        .expect("params should deserialize");
+        assert_eq!(params.context_mode, Some(None));
+
+        let serialized = serde_json::to_value(&params).expect("params should serialize");
+        assert_eq!(
+            serialized.get("contextMode"),
+            Some(&serde_json::Value::Null)
+        );
     }
 }

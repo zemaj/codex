@@ -1,0 +1,17 @@
+---
+source: tui/src/chatwidget/tests.rs
+assertion_line: 7001
+expression: popup
+---
+  Select Context Mode
+  Choose Standard, 1M, or 1M Auto for future turns.
+  Current model: gpt-5.2-codex
+  Applies only on supported models such as gpt-5.4.
+
+  1. Standard      Use the model's standard context window and compaction
+                   behavior.
+› 2. 1M (current)  Force 1M context on supported models such as gpt-5.4.
+  3. 1M Auto       Use 1M context on supported models and compact only when
+                   needed.
+
+  Press enter to confirm or esc to go back

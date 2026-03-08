@@ -37,6 +37,8 @@ use crate::key_hint::KeyBinding;
 use crate::render::line_utils::prefix_lines;
 use crate::status::format_tokens_compact;
 use crate::ui_consts::FOOTER_INDENT_COLS;
+use codex_protocol::config_types::ContextMode;
+use codex_protocol::protocol::ContextManagementPhase;
 use crossterm::event::KeyCode;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -65,6 +67,8 @@ pub(crate) struct FooterProps {
     ///
     /// This is rendered when `mode` is `FooterMode::QuitShortcutReminder`.
     pub(crate) quit_shortcut_key: KeyBinding,
+    pub(crate) context_mode: Option<ContextMode>,
+    pub(crate) auto_context_phase: Option<ContextManagementPhase>,
     pub(crate) context_window_percent: Option<i64>,
     pub(crate) context_window_used_tokens: Option<i64>,
     pub(crate) status_line_value: Option<Line<'static>>,
@@ -456,6 +460,43 @@ pub(crate) fn mode_indicator_line(
     indicator.map(|indicator| Line::from(vec![indicator.styled_span(show_cycle_hint)]))
 }
 
+fn context_mode_indicator_line(
+    context_mode: Option<ContextMode>,
+    auto_context_phase: Option<ContextManagementPhase>,
+) -> Option<Line<'static>> {
+    if context_mode.is_none() && auto_context_phase.is_none() {
+        return None;
+    }
+
+    Some(context_window_line(
+        context_mode,
+        auto_context_phase,
+        None,
+        None,
+    ))
+}
+
+pub(crate) fn status_line_right_line(
+    area: Rect,
+    props: &FooterProps,
+    collaboration_mode_indicator: Option<CollaborationModeIndicator>,
+    show_cycle_hint: bool,
+    left_width: u16,
+) -> Option<Line<'static>> {
+    if let Some(line) = context_mode_indicator_line(props.context_mode, props.auto_context_phase) {
+        return Some(line);
+    }
+
+    let full = mode_indicator_line(collaboration_mode_indicator, show_cycle_hint);
+    let compact = mode_indicator_line(collaboration_mode_indicator, false);
+    let full_width = full.as_ref().map(|line| line.width() as u16).unwrap_or(0);
+    if can_show_left_with_context(area, left_width, full_width) {
+        full
+    } else {
+        compact
+    }
+}
+
 fn right_aligned_x(area: Rect, content_width: u16) -> Option<u16> {
     if area.is_empty() {
         return None;
@@ -782,18 +823,53 @@ fn build_columns(entries: Vec<Line<'static>>) -> Vec<Line<'static>> {
         .collect()
 }
 
-pub(crate) fn context_window_line(percent: Option<i64>, used_tokens: Option<i64>) -> Line<'static> {
-    if let Some(percent) = percent {
-        let percent = percent.clamp(0, 100);
-        return Line::from(vec![Span::from(format!("{percent}% context left")).dim()]);
+pub(crate) fn context_window_line(
+    context_mode: Option<ContextMode>,
+    auto_context_phase: Option<ContextManagementPhase>,
+    percent: Option<i64>,
+    used_tokens: Option<i64>,
+) -> Line<'static> {
+    let phase_label = auto_context_phase.and_then(|phase| match phase {
+        ContextManagementPhase::CheckingContext => Some("Checking context..."),
+        ContextManagementPhase::Compacting => Some("Compacting..."),
+        ContextManagementPhase::Idle => None,
+    });
+    let usage_label = if let Some(percent) = percent {
+        Some(format!("{}% left", percent.clamp(0, 100)))
+    } else {
+        used_tokens.map(|tokens| format!("{} used", format_tokens_compact(tokens)))
+    };
+    let mode_label = context_mode.and_then(|context_mode| match context_mode {
+        ContextMode::Disabled => None,
+        ContextMode::OneMillion => Some("1M"),
+        ContextMode::Auto => Some("1M Auto"),
+    });
+
+    let segments = [
+        phase_label.map(str::to_string),
+        usage_label,
+        mode_label.map(str::to_string),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    if segments.is_empty() {
+        return Line::from(vec![Span::from("100% left").dim()]);
     }
 
-    if let Some(tokens) = used_tokens {
-        let used_fmt = format_tokens_compact(tokens);
-        return Line::from(vec![Span::from(format!("{used_fmt} used")).dim()]);
-    }
-
-    Line::from(vec![Span::from("100% context left").dim()])
+    let spans = segments
+        .into_iter()
+        .enumerate()
+        .flat_map(|(index, label)| {
+            let mut spans = Vec::new();
+            if index > 0 {
+                spans.push(" · ".dim());
+            }
+            spans.push(Span::from(label).dim());
+            spans
+        })
+        .collect::<Vec<_>>();
+    Line::from(spans)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1074,16 +1150,17 @@ mod tests {
                     )
                 };
                 let right_line = if status_line_active {
-                    let full = mode_indicator_line(collaboration_mode_indicator, show_cycle_hint);
-                    let compact = mode_indicator_line(collaboration_mode_indicator, false);
-                    let full_width = full.as_ref().map(|line| line.width() as u16).unwrap_or(0);
-                    if can_show_left_with_context(area, left_width, full_width) {
-                        full
-                    } else {
-                        compact
-                    }
+                    status_line_right_line(
+                        area,
+                        props,
+                        collaboration_mode_indicator,
+                        show_cycle_hint,
+                        left_width,
+                    )
                 } else {
                     Some(context_window_line(
+                        props.context_mode,
+                        props.auto_context_phase,
                         props.context_window_percent,
                         props.context_window_used_tokens,
                     ))
@@ -1209,6 +1286,8 @@ mod tests {
                 collaboration_modes_enabled: false,
                 is_wsl: false,
                 quit_shortcut_key: key_hint::ctrl(KeyCode::Char('c')),
+                context_mode: None,
+                auto_context_phase: None,
                 context_window_percent: None,
                 context_window_used_tokens: None,
                 status_line_value: None,
@@ -1226,6 +1305,8 @@ mod tests {
                 collaboration_modes_enabled: false,
                 is_wsl: false,
                 quit_shortcut_key: key_hint::ctrl(KeyCode::Char('c')),
+                context_mode: None,
+                auto_context_phase: None,
                 context_window_percent: None,
                 context_window_used_tokens: None,
                 status_line_value: None,
@@ -1243,6 +1324,8 @@ mod tests {
                 collaboration_modes_enabled: true,
                 is_wsl: false,
                 quit_shortcut_key: key_hint::ctrl(KeyCode::Char('c')),
+                context_mode: None,
+                auto_context_phase: None,
                 context_window_percent: None,
                 context_window_used_tokens: None,
                 status_line_value: None,
@@ -1260,6 +1343,8 @@ mod tests {
                 collaboration_modes_enabled: false,
                 is_wsl: false,
                 quit_shortcut_key: key_hint::ctrl(KeyCode::Char('c')),
+                context_mode: None,
+                auto_context_phase: None,
                 context_window_percent: None,
                 context_window_used_tokens: None,
                 status_line_value: None,
@@ -1277,6 +1362,8 @@ mod tests {
                 collaboration_modes_enabled: false,
                 is_wsl: false,
                 quit_shortcut_key: key_hint::ctrl(KeyCode::Char('c')),
+                context_mode: None,
+                auto_context_phase: None,
                 context_window_percent: None,
                 context_window_used_tokens: None,
                 status_line_value: None,
@@ -1294,6 +1381,8 @@ mod tests {
                 collaboration_modes_enabled: false,
                 is_wsl: false,
                 quit_shortcut_key: key_hint::ctrl(KeyCode::Char('c')),
+                context_mode: None,
+                auto_context_phase: None,
                 context_window_percent: None,
                 context_window_used_tokens: None,
                 status_line_value: None,
@@ -1311,6 +1400,8 @@ mod tests {
                 collaboration_modes_enabled: false,
                 is_wsl: false,
                 quit_shortcut_key: key_hint::ctrl(KeyCode::Char('c')),
+                context_mode: None,
+                auto_context_phase: None,
                 context_window_percent: None,
                 context_window_used_tokens: None,
                 status_line_value: None,
@@ -1328,6 +1419,8 @@ mod tests {
                 collaboration_modes_enabled: false,
                 is_wsl: false,
                 quit_shortcut_key: key_hint::ctrl(KeyCode::Char('c')),
+                context_mode: None,
+                auto_context_phase: None,
                 context_window_percent: Some(72),
                 context_window_used_tokens: None,
                 status_line_value: None,
@@ -1345,8 +1438,67 @@ mod tests {
                 collaboration_modes_enabled: false,
                 is_wsl: false,
                 quit_shortcut_key: key_hint::ctrl(KeyCode::Char('c')),
+                context_mode: None,
+                auto_context_phase: None,
                 context_window_percent: None,
                 context_window_used_tokens: Some(123_456),
+                status_line_value: None,
+                status_line_enabled: false,
+            },
+        );
+
+        snapshot_footer(
+            "footer_context_mode_one_million",
+            FooterProps {
+                mode: FooterMode::ComposerEmpty,
+                esc_backtrack_hint: false,
+                use_shift_enter_hint: false,
+                is_task_running: false,
+                collaboration_modes_enabled: false,
+                is_wsl: false,
+                quit_shortcut_key: key_hint::ctrl(KeyCode::Char('c')),
+                context_mode: Some(ContextMode::OneMillion),
+                auto_context_phase: None,
+                context_window_percent: Some(72),
+                context_window_used_tokens: None,
+                status_line_value: None,
+                status_line_enabled: false,
+            },
+        );
+
+        snapshot_footer(
+            "footer_context_mode_auto",
+            FooterProps {
+                mode: FooterMode::ComposerEmpty,
+                esc_backtrack_hint: false,
+                use_shift_enter_hint: false,
+                is_task_running: false,
+                collaboration_modes_enabled: false,
+                is_wsl: false,
+                quit_shortcut_key: key_hint::ctrl(KeyCode::Char('c')),
+                context_mode: Some(ContextMode::Auto),
+                auto_context_phase: None,
+                context_window_percent: Some(72),
+                context_window_used_tokens: None,
+                status_line_value: None,
+                status_line_enabled: false,
+            },
+        );
+
+        snapshot_footer(
+            "footer_context_mode_compacting",
+            FooterProps {
+                mode: FooterMode::ComposerEmpty,
+                esc_backtrack_hint: false,
+                use_shift_enter_hint: false,
+                is_task_running: false,
+                collaboration_modes_enabled: false,
+                is_wsl: false,
+                quit_shortcut_key: key_hint::ctrl(KeyCode::Char('c')),
+                context_mode: Some(ContextMode::Auto),
+                auto_context_phase: Some(ContextManagementPhase::Compacting),
+                context_window_percent: Some(72),
+                context_window_used_tokens: None,
                 status_line_value: None,
                 status_line_enabled: false,
             },
@@ -1362,6 +1514,8 @@ mod tests {
                 collaboration_modes_enabled: false,
                 is_wsl: false,
                 quit_shortcut_key: key_hint::ctrl(KeyCode::Char('c')),
+                context_mode: None,
+                auto_context_phase: None,
                 context_window_percent: None,
                 context_window_used_tokens: None,
                 status_line_value: None,
@@ -1377,6 +1531,8 @@ mod tests {
             collaboration_modes_enabled: true,
             is_wsl: false,
             quit_shortcut_key: key_hint::ctrl(KeyCode::Char('c')),
+            context_mode: None,
+            auto_context_phase: None,
             context_window_percent: None,
             context_window_used_tokens: None,
             status_line_value: None,
@@ -1405,6 +1561,8 @@ mod tests {
             collaboration_modes_enabled: true,
             is_wsl: false,
             quit_shortcut_key: key_hint::ctrl(KeyCode::Char('c')),
+            context_mode: None,
+            auto_context_phase: None,
             context_window_percent: None,
             context_window_used_tokens: None,
             status_line_value: None,
@@ -1426,6 +1584,8 @@ mod tests {
             collaboration_modes_enabled: false,
             is_wsl: false,
             quit_shortcut_key: key_hint::ctrl(KeyCode::Char('c')),
+            context_mode: None,
+            auto_context_phase: None,
             context_window_percent: None,
             context_window_used_tokens: None,
             status_line_value: Some(Line::from("Status line content".to_string())),
@@ -1442,6 +1602,8 @@ mod tests {
             collaboration_modes_enabled: false,
             is_wsl: false,
             quit_shortcut_key: key_hint::ctrl(KeyCode::Char('c')),
+            context_mode: None,
+            auto_context_phase: None,
             context_window_percent: None,
             context_window_used_tokens: None,
             status_line_value: Some(Line::from("Status line content".to_string())),
@@ -1458,6 +1620,8 @@ mod tests {
             collaboration_modes_enabled: false,
             is_wsl: false,
             quit_shortcut_key: key_hint::ctrl(KeyCode::Char('c')),
+            context_mode: None,
+            auto_context_phase: None,
             context_window_percent: None,
             context_window_used_tokens: None,
             status_line_value: Some(Line::from("Status line content".to_string())),
@@ -1474,6 +1638,8 @@ mod tests {
             collaboration_modes_enabled: true,
             is_wsl: false,
             quit_shortcut_key: key_hint::ctrl(KeyCode::Char('c')),
+            context_mode: None,
+            auto_context_phase: None,
             context_window_percent: Some(50),
             context_window_used_tokens: None,
             status_line_value: None, // command timed out / empty
@@ -1495,6 +1661,8 @@ mod tests {
             collaboration_modes_enabled: true,
             is_wsl: false,
             quit_shortcut_key: key_hint::ctrl(KeyCode::Char('c')),
+            context_mode: None,
+            auto_context_phase: None,
             context_window_percent: Some(50),
             context_window_used_tokens: None,
             status_line_value: None,
@@ -1516,6 +1684,8 @@ mod tests {
             collaboration_modes_enabled: false,
             is_wsl: false,
             quit_shortcut_key: key_hint::ctrl(KeyCode::Char('c')),
+            context_mode: None,
+            auto_context_phase: None,
             context_window_percent: Some(50),
             context_window_used_tokens: None,
             status_line_value: None,
@@ -1538,6 +1708,31 @@ mod tests {
             collaboration_modes_enabled: true,
             is_wsl: false,
             quit_shortcut_key: key_hint::ctrl(KeyCode::Char('c')),
+            context_mode: Some(ContextMode::Auto),
+            auto_context_phase: None,
+            context_window_percent: Some(50),
+            context_window_used_tokens: None,
+            status_line_value: Some(Line::from("Status line content".to_string())),
+            status_line_enabled: true,
+        };
+
+        snapshot_footer_with_mode_indicator(
+            "footer_status_line_enabled_context_mode_right",
+            120,
+            &props,
+            Some(CollaborationModeIndicator::Plan),
+        );
+
+        let props = FooterProps {
+            mode: FooterMode::ComposerEmpty,
+            esc_backtrack_hint: false,
+            use_shift_enter_hint: false,
+            is_task_running: false,
+            collaboration_modes_enabled: true,
+            is_wsl: false,
+            quit_shortcut_key: key_hint::ctrl(KeyCode::Char('c')),
+            context_mode: None,
+            auto_context_phase: None,
             context_window_percent: Some(50),
             context_window_used_tokens: None,
             status_line_value: Some(Line::from(
@@ -1564,6 +1759,8 @@ mod tests {
             collaboration_modes_enabled: true,
             is_wsl: false,
             quit_shortcut_key: key_hint::ctrl(KeyCode::Char('c')),
+            context_mode: None,
+            auto_context_phase: None,
             context_window_percent: Some(50),
             context_window_used_tokens: None,
             status_line_value: Some(Line::from(
@@ -1587,6 +1784,37 @@ mod tests {
         assert!(
             screen.contains('…'),
             "status line should be truncated with ellipsis to keep mode indicator"
+        );
+    }
+
+    #[test]
+    fn footer_status_line_prefers_context_mode_label_over_mode_indicator() {
+        let props = FooterProps {
+            mode: FooterMode::ComposerEmpty,
+            esc_backtrack_hint: false,
+            use_shift_enter_hint: false,
+            is_task_running: false,
+            collaboration_modes_enabled: true,
+            is_wsl: false,
+            quit_shortcut_key: key_hint::ctrl(KeyCode::Char('c')),
+            context_mode: Some(ContextMode::OneMillion),
+            auto_context_phase: None,
+            context_window_percent: Some(50),
+            context_window_used_tokens: None,
+            status_line_value: Some(Line::from("Status line content".to_string())),
+            status_line_enabled: true,
+        };
+
+        let screen =
+            render_footer_with_mode_indicator(80, &props, Some(CollaborationModeIndicator::Plan));
+        let collapsed = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            collapsed.contains("1M"),
+            "context mode label should remain visible"
+        );
+        assert!(
+            !collapsed.contains("Plan mode"),
+            "context mode label should take precedence over the mode indicator"
         );
     }
 

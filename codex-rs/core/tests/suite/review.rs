@@ -831,6 +831,7 @@ async fn review_uses_overridden_cwd_for_base_branch_merge_base() {
             effort: None,
             summary: None,
             service_tier: None,
+            context_mode: None,
             collaboration_mode: None,
             personality: None,
         })

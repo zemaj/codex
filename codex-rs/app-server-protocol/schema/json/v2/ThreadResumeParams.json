@@ -107,6 +107,14 @@
         }
       ]
     },
+    "ContextMode": {
+      "enum": [
+        "disabled",
+        "1m",
+        "auto"
+      ],
+      "type": "string"
+    },
     "FunctionCallOutputBody": {
       "anyOf": [
         {
@@ -923,6 +931,23 @@
       "type": [
         "object",
         "null"
+      ]
+    },
+    "contextMode": {
+      "anyOf": [
+        {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ContextMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        {
+          "type": "null"
+        }
       ]
     },
     "cwd": {

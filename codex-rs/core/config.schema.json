@@ -297,6 +297,9 @@
         "chatgpt_base_url": {
           "type": "string"
         },
+        "context_mode": {
+          "$ref": "#/definitions/ContextMode"
+        },
         "experimental_compact_prompt_file": {
           "$ref": "#/definitions/AbsolutePathBuf"
         },
@@ -557,6 +560,14 @@
         }
       },
       "type": "object"
+    },
+    "ContextMode": {
+      "enum": [
+        "disabled",
+        "1m",
+        "auto"
+      ],
+      "type": "string"
     },
     "FeedbackConfigToml": {
       "additionalProperties": false,
@@ -1688,6 +1699,14 @@
     "compact_prompt": {
       "description": "Compact prompt used for history compaction.",
       "type": "string"
+    },
+    "context_mode": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ContextMode"
+        }
+      ],
+      "description": "High-level 1M context behavior for supported models."
     },
     "default_permissions": {
       "description": "Default named permissions profile to apply from the `[permissions]` table.",

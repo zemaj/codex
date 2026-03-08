@@ -37,6 +37,7 @@ use codex_otel::SessionTelemetry;
 use codex_protocol::ThreadId;
 use codex_protocol::account::PlanType;
 use codex_protocol::config_types::CollaborationMode;
+use codex_protocol::config_types::ContextMode;
 use codex_protocol::config_types::ModeKind;
 use codex_protocol::config_types::Personality;
 use codex_protocol::config_types::ServiceTier;
@@ -168,6 +169,7 @@ async fn resumed_initial_messages_render_history() {
         model: "test-model".to_string(),
         model_provider_id: "test-provider".to_string(),
         service_tier: None,
+        context_mode: None,
         approval_policy: AskForApproval::Never,
         sandbox_policy: SandboxPolicy::new_read_only_policy(),
         cwd: PathBuf::from("/home/user/project"),
@@ -215,6 +217,36 @@ async fn resumed_initial_messages_render_history() {
         text_blob.contains("assistant reply"),
         "expected replayed agent message",
     );
+}
+
+#[tokio::test]
+async fn session_configured_syncs_context_mode() {
+    let (mut chat, _rx, _ops) = make_chatwidget_manual(None).await;
+
+    chat.set_context_mode(Some(ContextMode::OneMillion));
+    chat.handle_codex_event(Event {
+        id: "configured".into(),
+        msg: EventMsg::SessionConfigured(codex_protocol::protocol::SessionConfiguredEvent {
+            session_id: ThreadId::new(),
+            forked_from_id: None,
+            thread_name: None,
+            model: "gpt-5.4".to_string(),
+            model_provider_id: "test-provider".to_string(),
+            service_tier: None,
+            context_mode: Some(ContextMode::Auto),
+            approval_policy: AskForApproval::Never,
+            sandbox_policy: SandboxPolicy::new_read_only_policy(),
+            cwd: PathBuf::from("/home/user/project"),
+            reasoning_effort: None,
+            history_log_id: 0,
+            history_entry_count: 0,
+            initial_messages: None,
+            network_proxy: None,
+            rollout_path: None,
+        }),
+    });
+
+    assert_eq!(chat.current_context_mode(), Some(ContextMode::Auto));
 }
 
 #[tokio::test]
@@ -277,6 +309,7 @@ async fn replayed_user_message_preserves_text_elements_and_local_images() {
         model: "test-model".to_string(),
         model_provider_id: "test-provider".to_string(),
         service_tier: None,
+        context_mode: None,
         approval_policy: AskForApproval::Never,
         sandbox_policy: SandboxPolicy::new_read_only_policy(),
         cwd: PathBuf::from("/home/user/project"),
@@ -337,6 +370,7 @@ async fn replayed_user_message_preserves_remote_image_urls() {
         model: "test-model".to_string(),
         model_provider_id: "test-provider".to_string(),
         service_tier: None,
+        context_mode: None,
         approval_policy: AskForApproval::Never,
         sandbox_policy: SandboxPolicy::new_read_only_policy(),
         cwd: PathBuf::from("/home/user/project"),
@@ -404,6 +438,7 @@ async fn session_configured_syncs_widget_config_permissions_and_cwd() {
         model: "test-model".to_string(),
         model_provider_id: "test-provider".to_string(),
         service_tier: None,
+        context_mode: None,
         approval_policy: AskForApproval::Never,
         sandbox_policy: expected_sandbox.clone(),
         cwd: expected_cwd.clone(),
@@ -446,6 +481,7 @@ async fn replayed_user_message_with_only_remote_images_renders_history_cell() {
         model: "test-model".to_string(),
         model_provider_id: "test-provider".to_string(),
         service_tier: None,
+        context_mode: None,
         approval_policy: AskForApproval::Never,
         sandbox_policy: SandboxPolicy::new_read_only_policy(),
         cwd: PathBuf::from("/home/user/project"),
@@ -498,6 +534,7 @@ async fn replayed_user_message_with_only_local_images_does_not_render_history_ce
         model: "test-model".to_string(),
         model_provider_id: "test-provider".to_string(),
         service_tier: None,
+        context_mode: None,
         approval_policy: AskForApproval::Never,
         sandbox_policy: SandboxPolicy::new_read_only_policy(),
         cwd: PathBuf::from("/home/user/project"),
@@ -609,6 +646,7 @@ async fn submission_preserves_text_elements_and_local_images() {
         model: "test-model".to_string(),
         model_provider_id: "test-provider".to_string(),
         service_tier: None,
+        context_mode: None,
         approval_policy: AskForApproval::Never,
         sandbox_policy: SandboxPolicy::new_read_only_policy(),
         cwd: PathBuf::from("/home/user/project"),
@@ -692,6 +730,7 @@ async fn submission_with_remote_and_local_images_keeps_local_placeholder_numberi
         model: "test-model".to_string(),
         model_provider_id: "test-provider".to_string(),
         service_tier: None,
+        context_mode: None,
         approval_policy: AskForApproval::Never,
         sandbox_policy: SandboxPolicy::new_read_only_policy(),
         cwd: PathBuf::from("/home/user/project"),
@@ -786,6 +825,7 @@ async fn enter_with_only_remote_images_submits_user_turn() {
         model: "test-model".to_string(),
         model_provider_id: "test-provider".to_string(),
         service_tier: None,
+        context_mode: None,
         approval_policy: AskForApproval::Never,
         sandbox_policy: SandboxPolicy::new_read_only_policy(),
         cwd: PathBuf::from("/home/user/project"),
@@ -850,6 +890,7 @@ async fn shift_enter_with_only_remote_images_does_not_submit_user_turn() {
         model: "test-model".to_string(),
         model_provider_id: "test-provider".to_string(),
         service_tier: None,
+        context_mode: None,
         approval_policy: AskForApproval::Never,
         sandbox_policy: SandboxPolicy::new_read_only_policy(),
         cwd: PathBuf::from("/home/user/project"),
@@ -889,6 +930,7 @@ async fn enter_with_only_remote_images_does_not_submit_when_modal_is_active() {
         model: "test-model".to_string(),
         model_provider_id: "test-provider".to_string(),
         service_tier: None,
+        context_mode: None,
         approval_policy: AskForApproval::Never,
         sandbox_policy: SandboxPolicy::new_read_only_policy(),
         cwd: PathBuf::from("/home/user/project"),
@@ -928,6 +970,7 @@ async fn enter_with_only_remote_images_does_not_submit_when_input_disabled() {
         model: "test-model".to_string(),
         model_provider_id: "test-provider".to_string(),
         service_tier: None,
+        context_mode: None,
         approval_policy: AskForApproval::Never,
         sandbox_policy: SandboxPolicy::new_read_only_policy(),
         cwd: PathBuf::from("/home/user/project"),
@@ -968,6 +1011,7 @@ async fn submission_prefers_selected_duplicate_skill_path() {
         model: "test-model".to_string(),
         model_provider_id: "test-provider".to_string(),
         service_tier: None,
+        context_mode: None,
         approval_policy: AskForApproval::Never,
         sandbox_policy: SandboxPolicy::new_read_only_policy(),
         cwd: PathBuf::from("/home/user/project"),
@@ -1781,6 +1825,7 @@ async fn make_chatwidget_manual(
         session_header: SessionHeader::new(resolved_model.clone()),
         initial_user_message: None,
         token_info: None,
+        auto_context_phase: None,
         rate_limit_snapshots_by_limit_id: BTreeMap::new(),
         plan_type: None,
         rate_limit_warnings: RateLimitWarningState::default(),
@@ -4153,6 +4198,7 @@ async fn submit_user_message_emits_structured_plugin_mentions_from_bindings() {
         model: "test-model".to_string(),
         model_provider_id: "test-provider".to_string(),
         service_tier: None,
+        context_mode: None,
         approval_policy: AskForApproval::Never,
         sandbox_policy: SandboxPolicy::new_read_only_policy(),
         cwd: PathBuf::from("/home/user/project"),
@@ -5312,6 +5358,7 @@ async fn plan_slash_command_with_args_submits_prompt_in_plan_mode() {
         model: "test-model".to_string(),
         model_provider_id: "test-provider".to_string(),
         service_tier: None,
+        context_mode: None,
         approval_policy: AskForApproval::Never,
         sandbox_policy: SandboxPolicy::new_read_only_policy(),
         cwd: PathBuf::from("/home/user/project"),
@@ -6975,6 +7022,28 @@ async fn model_selection_popup_snapshot() {
 
     let popup = render_bottom_popup(&chat, 80);
     assert_snapshot!("model_selection_popup", popup);
+}
+
+#[tokio::test]
+async fn context_selection_popup_supported_model_snapshot() {
+    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(Some("gpt-5.4")).await;
+    chat.thread_id = Some(ThreadId::new());
+    chat.set_context_mode(Some(ContextMode::Auto));
+    chat.open_context_mode_popup();
+
+    let popup = render_bottom_popup(&chat, 80);
+    assert_snapshot!("context_selection_popup_supported_model", popup);
+}
+
+#[tokio::test]
+async fn context_selection_popup_unsupported_model_snapshot() {
+    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(Some("gpt-5.2-codex")).await;
+    chat.thread_id = Some(ThreadId::new());
+    chat.set_context_mode(Some(ContextMode::OneMillion));
+    chat.open_context_mode_popup();
+
+    let popup = render_bottom_popup(&chat, 80);
+    assert_snapshot!("context_selection_popup_unsupported_model", popup);
 }
 
 #[tokio::test]

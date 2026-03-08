@@ -1,3 +1,4 @@
+use codex_protocol::config_types::ContextMode;
 use codex_protocol::config_types::ReasoningSummary;
 use codex_protocol::openai_models::ConfigShellToolType;
 use codex_protocol::openai_models::ModelInfo;
@@ -20,12 +21,33 @@ const LOCAL_FRIENDLY_TEMPLATE: &str =
     "You optimize for team morale and being a supportive teammate as much as code quality.";
 const LOCAL_PRAGMATIC_TEMPLATE: &str = "You are a deeply pragmatic, effective software engineer.";
 const PERSONALITY_PLACEHOLDER: &str = "{{ personality }}";
+pub(crate) const ONE_MILLION_CONTEXT_WINDOW: i64 = 1_000_000;
+pub(crate) const ONE_MILLION_AUTO_COMPACT_TOKEN_LIMIT: i64 = 900_000;
+
+pub(crate) fn model_supports_one_million_context(model: &ModelInfo) -> bool {
+    model.slug.starts_with("gpt-5.4")
+}
+
+pub(crate) fn effective_context_mode(model: &ModelInfo, config: &Config) -> ContextMode {
+    if !model_supports_one_million_context(model) {
+        return ContextMode::Disabled;
+    }
+
+    config.context_mode.unwrap_or_default()
+}
 
 pub(crate) fn with_config_overrides(mut model: ModelInfo, config: &Config) -> ModelInfo {
     if let Some(supports_reasoning_summaries) = config.model_supports_reasoning_summaries
         && supports_reasoning_summaries
     {
         model.supports_reasoning_summaries = true;
+    }
+    match effective_context_mode(&model, config) {
+        ContextMode::Disabled => {}
+        ContextMode::OneMillion | ContextMode::Auto => {
+            model.context_window = Some(ONE_MILLION_CONTEXT_WINDOW);
+            model.auto_compact_token_limit = Some(ONE_MILLION_AUTO_COMPACT_TOKEN_LIMIT);
+        }
     }
     if let Some(context_window) = config.model_context_window {
         model.context_window = Some(context_window);
@@ -145,6 +167,33 @@ mod tests {
         let model = model_info_from_slug("unknown-model");
         let mut config = test_config();
         config.model_supports_reasoning_summaries = Some(false);
+
+        let updated = with_config_overrides(model.clone(), &config);
+
+        assert_eq!(updated, model);
+    }
+
+    #[test]
+    fn context_mode_enables_one_million_context_for_supported_models() {
+        let mut model = model_info_from_slug("gpt-5.4");
+        model.context_window = Some(272_000);
+        let mut config = test_config();
+        config.context_mode = Some(ContextMode::OneMillion);
+
+        let updated = with_config_overrides(model, &config);
+
+        assert_eq!(updated.context_window, Some(ONE_MILLION_CONTEXT_WINDOW));
+        assert_eq!(
+            updated.auto_compact_token_limit,
+            Some(ONE_MILLION_AUTO_COMPACT_TOKEN_LIMIT)
+        );
+    }
+
+    #[test]
+    fn context_mode_is_inert_for_unsupported_models() {
+        let model = model_info_from_slug("gpt-5.3-codex");
+        let mut config = test_config();
+        config.context_mode = Some(ContextMode::Auto);
 
         let updated = with_config_overrides(model.clone(), &config);
 

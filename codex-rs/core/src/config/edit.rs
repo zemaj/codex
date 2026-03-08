@@ -4,6 +4,7 @@ use crate::path_utils::resolve_symlink_write_paths;
 use crate::path_utils::write_atomically;
 use anyhow::Context;
 use codex_config::CONFIG_TOML_FILE;
+use codex_protocol::config_types::ContextMode;
 use codex_protocol::config_types::Personality;
 use codex_protocol::config_types::ServiceTier;
 use codex_protocol::config_types::TrustLevel;
@@ -29,6 +30,8 @@ pub enum ConfigEdit {
     },
     /// Update the service tier preference for future turns.
     SetServiceTier { service_tier: Option<ServiceTier> },
+    /// Update the 1M context mode preference for future turns.
+    SetContextMode { context_mode: Option<ContextMode> },
     /// Update the active (or default) model personality.
     SetModelPersonality { personality: Option<Personality> },
     /// Toggle the acknowledgement flag under `[notice]`.
@@ -333,6 +336,10 @@ impl ConfigDocument {
             ConfigEdit::SetServiceTier { service_tier } => Ok(self.write_profile_value(
                 &["service_tier"],
                 service_tier.map(|service_tier| value(service_tier.to_string())),
+            )),
+            ConfigEdit::SetContextMode { context_mode } => Ok(self.write_profile_value(
+                &["context_mode"],
+                context_mode.map(|context_mode| value(context_mode.to_string())),
             )),
             ConfigEdit::SetModelPersonality { personality } => Ok(self.write_profile_value(
                 &["personality"],
@@ -783,6 +790,11 @@ impl ConfigEditsBuilder {
 
     pub fn set_service_tier(mut self, service_tier: Option<ServiceTier>) -> Self {
         self.edits.push(ConfigEdit::SetServiceTier { service_tier });
+        self
+    }
+
+    pub fn set_context_mode(mut self, context_mode: Option<ContextMode>) -> Self {
+        self.edits.push(ConfigEdit::SetContextMode { context_mode });
         self
     }
 
@@ -1842,6 +1854,22 @@ foo = { command = "cmd" , enabled = false }
 model_reasoning_effort = "high"
 "#;
         assert_eq!(contents, expected);
+    }
+
+    #[tokio::test]
+    async fn async_builder_set_context_mode_persists() {
+        let tmp = tempdir().expect("tmpdir");
+        let codex_home = tmp.path().to_path_buf();
+
+        ConfigEditsBuilder::new(&codex_home)
+            .set_context_mode(Some(ContextMode::Auto))
+            .apply()
+            .await
+            .expect("persist");
+
+        let contents =
+            std::fs::read_to_string(codex_home.join(CONFIG_TOML_FILE)).expect("read config");
+        assert_eq!(contents, "context_mode = \"auto\"\n");
     }
 
     #[test]

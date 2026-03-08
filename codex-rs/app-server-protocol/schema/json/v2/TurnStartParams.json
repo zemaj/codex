@@ -82,6 +82,14 @@
       ],
       "type": "object"
     },
+    "ContextMode": {
+      "enum": [
+        "disabled",
+        "1m",
+        "auto"
+      ],
+      "type": "string"
+    },
     "ModeKind": {
       "description": "Initial collaboration mode to use when the TUI starts.",
       "enum": [
@@ -493,6 +501,24 @@
         }
       ],
       "description": "Override the approval policy for this turn and subsequent turns."
+    },
+    "contextMode": {
+      "anyOf": [
+        {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ContextMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Override the context mode for this turn and subsequent turns."
     },
     "cwd": {
       "description": "Override the working directory for this turn and subsequent turns.",

@@ -121,6 +121,7 @@ async fn permissions_message_added_on_override_change() -> Result<()> {
             effort: None,
             summary: None,
             service_tier: None,
+            context_mode: None,
             collaboration_mode: None,
             personality: None,
         })
@@ -264,6 +265,7 @@ async fn resume_replays_permissions_messages() -> Result<()> {
             effort: None,
             summary: None,
             service_tier: None,
+            context_mode: None,
             collaboration_mode: None,
             personality: None,
         })
@@ -364,6 +366,7 @@ async fn resume_and_fork_append_permissions_messages() -> Result<()> {
             effort: None,
             summary: None,
             service_tier: None,
+            context_mode: None,
             collaboration_mode: None,
             personality: None,
         })

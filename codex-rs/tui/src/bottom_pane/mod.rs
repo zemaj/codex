@@ -31,6 +31,8 @@ use codex_core::features::Features;
 use codex_core::plugins::PluginCapabilitySummary;
 use codex_core::skills::model::SkillMetadata;
 use codex_file_search::FileMatch;
+use codex_protocol::config_types::ContextMode;
+use codex_protocol::protocol::ContextManagementPhase;
 use codex_protocol::request_user_input::RequestUserInputEvent;
 use codex_protocol::user_input::TextElement;
 use crossterm::event::KeyCode;
@@ -181,6 +183,8 @@ pub(crate) struct BottomPane {
     pending_input_preview: PendingInputPreview,
     /// Inactive threads with pending approval requests.
     pending_thread_approvals: PendingThreadApprovals,
+    context_mode: Option<ContextMode>,
+    auto_context_phase: Option<ContextManagementPhase>,
     context_window_percent: Option<i64>,
     context_window_used_tokens: Option<i64>,
 }
@@ -232,6 +236,8 @@ impl BottomPane {
             pending_thread_approvals: PendingThreadApprovals::new(),
             esc_backtrack_hint: false,
             animations_enabled,
+            context_mode: None,
+            auto_context_phase: None,
             context_window_percent: None,
             context_window_used_tokens: None,
         }
@@ -768,6 +774,29 @@ impl BottomPane {
         self.context_window_used_tokens = used_tokens;
         self.composer
             .set_context_window(percent, self.context_window_used_tokens);
+        self.request_redraw();
+    }
+
+    pub(crate) fn set_context_mode(&mut self, context_mode: Option<ContextMode>) {
+        if self.context_mode == context_mode {
+            return;
+        }
+
+        self.context_mode = context_mode;
+        self.composer.set_context_mode(context_mode);
+        self.request_redraw();
+    }
+
+    pub(crate) fn set_auto_context_phase(
+        &mut self,
+        auto_context_phase: Option<ContextManagementPhase>,
+    ) {
+        if self.auto_context_phase == auto_context_phase {
+            return;
+        }
+
+        self.auto_context_phase = auto_context_phase;
+        self.composer.set_auto_context_phase(auto_context_phase);
         self.request_redraw();
     }
 

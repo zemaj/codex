@@ -5,6 +5,7 @@ use codex_core::built_in_model_providers;
 use codex_core::compact::SUMMARIZATION_PROMPT;
 use codex_core::compact::SUMMARY_PREFIX;
 use codex_core::config::Config;
+use codex_protocol::config_types::ContextMode;
 use codex_protocol::items::TurnItem;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelsResponse;
@@ -28,7 +29,9 @@ use core_test_support::skip_if_no_network;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
 use core_test_support::wait_for_event_match;
+use core_test_support::wait_for_event_with_timeout;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
@@ -1755,9 +1758,11 @@ async fn pre_sampling_compact_runs_on_switch_to_smaller_context_model() {
         })
         .await
         .expect("submit first user turn");
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
+    wait_for_event_with_timeout(
+        &test.codex,
+        |event| matches!(event, EventMsg::TurnComplete(_)),
+        Duration::from_secs(30),
+    )
     .await;
 
     test.codex
@@ -2750,6 +2755,145 @@ async fn auto_compact_clamps_config_limit_to_context_window() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn context_mode_auto_runs_pre_turn_judge_and_compacts_for_supported_models() {
+    skip_if_no_network!();
+
+    let server = start_mock_server().await;
+    let large_prior_reply = "PREVIOUS_CONTEXT_BLOCK ".repeat(32_000);
+
+    let first_turn = sse(vec![
+        ev_assistant_message("m1", &large_prior_reply),
+        ev_completed_with_tokens("r1", 160_000),
+    ]);
+    let judge_turn = sse(vec![
+        ev_assistant_message(
+            "m2",
+            r#"{"should_compact_now":true,"reason":"The user is starting a fresh topic.","continuation_of_previous_thread":false,"recent_context_still_useful":false}"#,
+        ),
+        ev_completed_with_tokens("r2", 10),
+    ]);
+    let compact_turn = sse(vec![
+        ev_assistant_message("m3", AUTO_SUMMARY_TEXT),
+        ev_completed_with_tokens("r3", 10),
+    ]);
+    let follow_up_turn = sse(vec![
+        ev_assistant_message("m4", FINAL_REPLY),
+        ev_completed_with_tokens("r4", 10),
+    ]);
+    let request_log = mount_sse_sequence(
+        &server,
+        vec![first_turn, judge_turn, compact_turn, follow_up_turn],
+    )
+    .await;
+
+    let model_provider = non_openai_model_provider(&server);
+    let test = test_codex()
+        .with_model("gpt-5.4")
+        .with_config(move |config| {
+            config.model_provider = model_provider;
+            config.context_mode = Some(ContextMode::Auto);
+            set_test_compact_prompt(config);
+        })
+        .build(&server)
+        .await
+        .expect("build codex");
+
+    test.submit_turn("BUILD_UP_AUTO_CONTEXT").await.unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if !request_log.requests().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("expected the initial turn request");
+
+    test.codex
+        .submit(Op::UserTurn {
+            items: vec![UserInput::Text {
+                text: "NEW_TOPIC_AUTO_CONTEXT".into(),
+                text_elements: Vec::new(),
+            }],
+            final_output_json_schema: None,
+            cwd: test.cwd.path().to_path_buf(),
+            approval_policy: AskForApproval::Never,
+            sandbox_policy: SandboxPolicy::DangerFullAccess,
+            model: test.session_configured.model.clone(),
+            effort: None,
+            summary: None,
+            service_tier: None,
+            collaboration_mode: None,
+            personality: None,
+        })
+        .await
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if request_log.requests().len() >= 4 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("expected judge, compact, and follow-up requests");
+
+    let requests = request_log.requests();
+    assert_eq!(
+        requests.len(),
+        4,
+        "expected user, judge, compact, follow-up"
+    );
+    assert!(
+        requests[1]
+            .body_contains_text("You decide whether Codex should compact conversation history"),
+        "expected second request to be the 1M Auto judge prompt"
+    );
+    let judge_user_texts = requests[1].message_input_texts("user");
+    assert_eq!(
+        judge_user_texts.len(),
+        1,
+        "expected a single judge payload message"
+    );
+    let judge_payload: serde_json::Value =
+        serde_json::from_str(&judge_user_texts[0]).expect("judge payload JSON");
+    assert_eq!(judge_payload["pressure_band"], "medium");
+    assert_eq!(judge_payload["new_user_message"], "NEW_TOPIC_AUTO_CONTEXT");
+    assert_eq!(
+        judge_payload["judge_window"]["standard_usage_limit_tokens"],
+        272_000
+    );
+    assert_eq!(
+        judge_payload["judge_window"]["force_compact_at_tokens"],
+        900_000
+    );
+    assert_eq!(
+        judge_payload["judge_window"]["hard_context_limit_tokens"],
+        950_000
+    );
+    assert!(
+        judge_payload["recent_messages"]
+            .as_array()
+            .is_some_and(|messages| !messages.is_empty()),
+        "expected recent messages in the judge payload"
+    );
+    assert!(
+        requests[2].body_contains_text(SUMMARIZATION_PROMPT),
+        "expected third request to run compaction after the judge says to compact"
+    );
+    assert!(
+        requests[3]
+            .message_input_texts("user")
+            .iter()
+            .any(|text| text == "NEW_TOPIC_AUTO_CONTEXT"),
+        "expected follow-up request to keep the incoming user message after compaction"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn auto_compact_counts_encrypted_reasoning_before_last_user() {
     skip_if_no_network!();
 
@@ -3018,6 +3162,7 @@ async fn snapshot_request_shape_pre_turn_compaction_including_incoming_user_mess
             effort: None,
             summary: None,
             service_tier: None,
+            context_mode: None,
             collaboration_mode: None,
             personality: None,
         })

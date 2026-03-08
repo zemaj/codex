@@ -125,7 +125,6 @@
 //! - If repeated space events are seen before timeout, we proceed with hold-to-talk.
 //! - While recording, repeated space events keep the recording alive; if they stop for a short
 //!   window, we stop and transcribe.
-use crate::bottom_pane::footer::mode_indicator_line;
 use crate::key_hint;
 use crate::key_hint::KeyBinding;
 use crate::key_hint::has_ctrl_or_alt;
@@ -172,6 +171,7 @@ use super::footer::render_footer_hint_items;
 use super::footer::render_footer_line;
 use super::footer::reset_mode_after_activity;
 use super::footer::single_line_footer_layout;
+use super::footer::status_line_right_line;
 use super::footer::toggle_shortcut_mode;
 use super::paste_burst::CharDecision;
 use super::paste_burst::PasteBurst;
@@ -191,9 +191,11 @@ use crate::render::RectExt;
 use crate::render::renderable::Renderable;
 use crate::slash_command::SlashCommand;
 use crate::style::user_message_style;
+use codex_protocol::config_types::ContextMode;
 use codex_protocol::custom_prompts::CustomPrompt;
 use codex_protocol::custom_prompts::PROMPTS_CMD_PREFIX;
 use codex_protocol::models::local_image_label_text;
+use codex_protocol::protocol::ContextManagementPhase;
 use codex_protocol::user_input::ByteRange;
 use codex_protocol::user_input::MAX_USER_INPUT_TEXT_CHARS;
 use codex_protocol::user_input::TextElement;
@@ -386,6 +388,8 @@ pub(crate) struct ChatComposer {
     /// can highlight and remove remote attachments from the composer UI.
     selected_remote_image_index: Option<usize>,
     footer_flash: Option<FooterFlash>,
+    context_mode: Option<ContextMode>,
+    auto_context_phase: Option<ContextManagementPhase>,
     context_window_percent: Option<i64>,
     // Monotonically increasing identifier for textarea elements we insert.
     #[cfg(not(target_os = "linux"))]
@@ -507,6 +511,8 @@ impl ChatComposer {
             remote_image_urls: Vec::new(),
             selected_remote_image_index: None,
             footer_flash: None,
+            context_mode: None,
+            auto_context_phase: None,
             context_window_percent: None,
             #[cfg(not(target_os = "linux"))]
             next_element_id: 0,
@@ -3175,6 +3181,8 @@ impl ChatComposer {
             quit_shortcut_key: self.quit_shortcut_key,
             collaboration_modes_enabled: self.collaboration_modes_enabled,
             is_wsl,
+            context_mode: self.context_mode,
+            auto_context_phase: self.auto_context_phase,
             context_window_percent: self.context_window_percent,
             context_window_used_tokens: self.context_window_used_tokens,
             status_line_value: self.status_line_value.clone(),
@@ -3709,6 +3717,17 @@ impl ChatComposer {
         self.context_window_used_tokens = used_tokens;
     }
 
+    pub(crate) fn set_context_mode(&mut self, context_mode: Option<ContextMode>) {
+        self.context_mode = context_mode;
+    }
+
+    pub(crate) fn set_auto_context_phase(
+        &mut self,
+        auto_context_phase: Option<ContextManagementPhase>,
+    ) {
+        self.auto_context_phase = auto_context_phase;
+    }
+
     pub(crate) fn set_esc_backtrack_hint(&mut self, show: bool) {
         self.esc_backtrack_hint = show;
         if show {
@@ -4239,17 +4258,17 @@ impl ChatComposer {
                     )
                 };
                 let right_line = if status_line_active {
-                    let full =
-                        mode_indicator_line(self.collaboration_mode_indicator, show_cycle_hint);
-                    let compact = mode_indicator_line(self.collaboration_mode_indicator, false);
-                    let full_width = full.as_ref().map(|l| l.width() as u16).unwrap_or(0);
-                    if can_show_left_with_context(hint_rect, left_width, full_width) {
-                        full
-                    } else {
-                        compact
-                    }
+                    status_line_right_line(
+                        hint_rect,
+                        &footer_props,
+                        self.collaboration_mode_indicator,
+                        show_cycle_hint,
+                        left_width,
+                    )
                 } else {
                     Some(context_window_line(
+                        footer_props.context_mode,
+                        footer_props.auto_context_phase,
                         footer_props.context_window_percent,
                         footer_props.context_window_used_tokens,
                     ))

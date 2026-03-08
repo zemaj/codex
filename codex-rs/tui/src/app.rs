@@ -60,6 +60,7 @@ use codex_core::windows_sandbox::WindowsSandboxLevelExt;
 use codex_otel::SessionTelemetry;
 use codex_otel::TelemetryAuthMode;
 use codex_protocol::ThreadId;
+use codex_protocol::config_types::ContextMode;
 use codex_protocol::config_types::Personality;
 #[cfg(target_os = "windows")]
 use codex_protocol::config_types::WindowsSandboxLevel;
@@ -1455,6 +1456,7 @@ impl App {
     fn fresh_session_config(&self) -> Config {
         let mut config = self.config.clone();
         config.service_tier = self.chat_widget.current_service_tier();
+        config.context_mode = self.chat_widget.current_context_mode();
         config
     }
 
@@ -2288,6 +2290,10 @@ impl App {
                 self.chat_widget.set_model(&model);
                 self.refresh_status_line();
             }
+            AppEvent::UpdateContextMode(context_mode) => {
+                self.chat_widget.set_context_mode(context_mode);
+                self.refresh_status_line();
+            }
             AppEvent::UpdateCollaborationMode(mask) => {
                 self.chat_widget.set_collaboration_mask(mask);
                 self.refresh_status_line();
@@ -2594,6 +2600,7 @@ impl App {
                                         effort: None,
                                         summary: None,
                                         service_tier: None,
+                                        context_mode: None,
                                         collaboration_mode: None,
                                         personality: None,
                                     },
@@ -2617,6 +2624,7 @@ impl App {
                                         effort: None,
                                         summary: None,
                                         service_tier: None,
+                                        context_mode: None,
                                         collaboration_mode: None,
                                         personality: None,
                                     },
@@ -2756,6 +2764,43 @@ impl App {
                         } else {
                             self.chat_widget.add_error_message(format!(
                                 "Failed to save default Fast mode: {err}"
+                            ));
+                        }
+                    }
+                }
+            }
+            AppEvent::PersistContextModeSelection { context_mode } => {
+                self.refresh_status_line();
+                let profile = self.active_profile.as_deref();
+                match ConfigEditsBuilder::new(&self.config.codex_home)
+                    .with_profile(profile)
+                    .set_context_mode(context_mode)
+                    .apply()
+                    .await
+                {
+                    Ok(()) => {
+                        let mode_label = match context_mode.unwrap_or(ContextMode::Disabled) {
+                            ContextMode::Disabled => "Standard",
+                            ContextMode::OneMillion => "1M",
+                            ContextMode::Auto => "1M Auto",
+                        };
+                        let mut message = format!("Context mode set to {mode_label}");
+                        if let Some(profile) = profile {
+                            message.push_str(" for ");
+                            message.push_str(profile);
+                            message.push_str(" profile");
+                        }
+                        self.chat_widget.add_info_message(message, None);
+                    }
+                    Err(err) => {
+                        tracing::error!(error = %err, "failed to persist context mode selection");
+                        if let Some(profile) = profile {
+                            self.chat_widget.add_error_message(format!(
+                                "Failed to save context mode for profile `{profile}`: {err}"
+                            ));
+                        } else {
+                            self.chat_widget.add_error_message(format!(
+                                "Failed to save default context mode: {err}"
                             ));
                         }
                     }
@@ -2930,6 +2975,7 @@ impl App {
                                 effort: None,
                                 summary: None,
                                 service_tier: None,
+                                context_mode: None,
                                 collaboration_mode: None,
                                 personality: None,
                             }));
@@ -3414,6 +3460,7 @@ impl App {
                 model: config_snapshot.model,
                 model_provider_id: config_snapshot.model_provider_id,
                 service_tier: config_snapshot.service_tier,
+                context_mode: config_snapshot.context_mode,
                 approval_policy: config_snapshot.approval_policy,
                 sandbox_policy: config_snapshot.sandbox_policy,
                 cwd: config_snapshot.cwd,
@@ -3885,6 +3932,7 @@ mod tests {
                 model: "gpt-test".to_string(),
                 model_provider_id: "test-provider".to_string(),
                 service_tier: None,
+                context_mode: None,
                 approval_policy: AskForApproval::Never,
                 sandbox_policy: SandboxPolicy::new_read_only_policy(),
                 cwd: PathBuf::from("/tmp/project"),
@@ -4057,6 +4105,7 @@ mod tests {
                         model: "gpt-test".to_string(),
                         model_provider_id: "test-provider".to_string(),
                         service_tier: None,
+                        context_mode: None,
                         approval_policy: AskForApproval::Never,
                         sandbox_policy: SandboxPolicy::new_read_only_policy(),
                         cwd: PathBuf::from("/tmp/project"),
@@ -4134,6 +4183,7 @@ mod tests {
                 model: "gpt-test".to_string(),
                 model_provider_id: "test-provider".to_string(),
                 service_tier: None,
+                context_mode: None,
                 approval_policy: AskForApproval::Never,
                 sandbox_policy: SandboxPolicy::new_read_only_policy(),
                 cwd: PathBuf::from("/tmp/project"),
@@ -4215,6 +4265,7 @@ mod tests {
                 model: "gpt-test".to_string(),
                 model_provider_id: "test-provider".to_string(),
                 service_tier: None,
+                context_mode: None,
                 approval_policy: AskForApproval::Never,
                 sandbox_policy: SandboxPolicy::new_read_only_policy(),
                 cwd: PathBuf::from("/tmp/project"),
@@ -4295,6 +4346,7 @@ mod tests {
                 model: "gpt-test".to_string(),
                 model_provider_id: "test-provider".to_string(),
                 service_tier: None,
+                context_mode: None,
                 approval_policy: AskForApproval::Never,
                 sandbox_policy: SandboxPolicy::new_read_only_policy(),
                 cwd: PathBuf::from("/tmp/project"),
@@ -4369,6 +4421,7 @@ mod tests {
                 model: "gpt-test".to_string(),
                 model_provider_id: "test-provider".to_string(),
                 service_tier: None,
+                context_mode: None,
                 approval_policy: AskForApproval::Never,
                 sandbox_policy: SandboxPolicy::new_read_only_policy(),
                 cwd: PathBuf::from("/tmp/project"),
@@ -4482,6 +4535,7 @@ mod tests {
                         model: "gpt-test".to_string(),
                         model_provider_id: "test-provider".to_string(),
                         service_tier: None,
+                        context_mode: None,
                         approval_policy: AskForApproval::Never,
                         sandbox_policy: SandboxPolicy::new_read_only_policy(),
                         cwd: PathBuf::from("/tmp/project"),
@@ -4551,6 +4605,7 @@ mod tests {
                 model: "gpt-test".to_string(),
                 model_provider_id: "test-provider".to_string(),
                 service_tier: None,
+                context_mode: None,
                 approval_policy: AskForApproval::Never,
                 sandbox_policy: SandboxPolicy::new_read_only_policy(),
                 cwd: PathBuf::from("/tmp/project"),
@@ -4654,6 +4709,7 @@ mod tests {
                 model: "gpt-test".to_string(),
                 model_provider_id: "test-provider".to_string(),
                 service_tier: None,
+                context_mode: None,
                 approval_policy: AskForApproval::Never,
                 sandbox_policy: SandboxPolicy::new_read_only_policy(),
                 cwd: PathBuf::from("/tmp/project"),
@@ -4730,6 +4786,7 @@ mod tests {
                 model: "gpt-test".to_string(),
                 model_provider_id: "test-provider".to_string(),
                 service_tier: None,
+                context_mode: None,
                 approval_policy: AskForApproval::Never,
                 sandbox_policy: SandboxPolicy::new_read_only_policy(),
                 cwd: PathBuf::from("/tmp/project"),
@@ -4976,6 +5033,7 @@ mod tests {
                         model: "gpt-5".to_string(),
                         model_provider_id: "test-provider".to_string(),
                         service_tier: None,
+                        context_mode: None,
                         approval_policy: AskForApproval::OnRequest,
                         sandbox_policy: SandboxPolicy::new_workspace_write_policy(),
                         cwd: PathBuf::from("/tmp/agent"),
@@ -5197,6 +5255,7 @@ mod tests {
                 model: "gpt-test".to_string(),
                 model_provider_id: "test-provider".to_string(),
                 service_tier: None,
+                context_mode: None,
                 approval_policy: AskForApproval::Never,
                 sandbox_policy: SandboxPolicy::new_read_only_policy(),
                 cwd: PathBuf::from("/tmp/project"),
@@ -5817,6 +5876,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fresh_session_config_uses_current_context_mode() {
+        let mut app = make_test_app().await;
+        app.chat_widget
+            .set_context_mode(Some(codex_protocol::config_types::ContextMode::Auto));
+
+        let config = app.fresh_session_config();
+
+        assert_eq!(
+            config.context_mode,
+            Some(codex_protocol::config_types::ContextMode::Auto)
+        );
+    }
+
+    #[tokio::test]
     async fn backtrack_selection_with_duplicate_history_targets_unique_turn() {
         let (mut app, _app_event_rx, mut op_rx) = make_test_app_with_channels().await;
 
@@ -5847,6 +5920,7 @@ mod tests {
                 model: "gpt-test".to_string(),
                 model_provider_id: "test-provider".to_string(),
                 service_tier: None,
+                context_mode: None,
                 approval_policy: AskForApproval::Never,
                 sandbox_policy: SandboxPolicy::new_read_only_policy(),
                 cwd: PathBuf::from("/home/user/project"),
@@ -5906,6 +5980,7 @@ mod tests {
                 model: "gpt-test".to_string(),
                 model_provider_id: "test-provider".to_string(),
                 service_tier: None,
+                context_mode: None,
                 approval_policy: AskForApproval::Never,
                 sandbox_policy: SandboxPolicy::new_read_only_policy(),
                 cwd: PathBuf::from("/home/user/project"),
@@ -5998,6 +6073,7 @@ mod tests {
                 model: "gpt-test".to_string(),
                 model_provider_id: "test-provider".to_string(),
                 service_tier: None,
+                context_mode: None,
                 approval_policy: AskForApproval::Never,
                 sandbox_policy: SandboxPolicy::new_read_only_policy(),
                 cwd: PathBuf::from("/home/user/project"),
@@ -6063,6 +6139,7 @@ mod tests {
                 model: "gpt-test".to_string(),
                 model_provider_id: "test-provider".to_string(),
                 service_tier: None,
+                context_mode: None,
                 approval_policy: AskForApproval::Never,
                 sandbox_policy: SandboxPolicy::new_read_only_policy(),
                 cwd: PathBuf::from("/home/user/project"),
@@ -6143,6 +6220,7 @@ mod tests {
                 model: "gpt-test".to_string(),
                 model_provider_id: "test-provider".to_string(),
                 service_tier: None,
+                context_mode: None,
                 approval_policy: AskForApproval::Never,
                 sandbox_policy: SandboxPolicy::new_read_only_policy(),
                 cwd: PathBuf::from("/home/user/project"),
@@ -6270,6 +6348,7 @@ mod tests {
             model: "gpt-test".to_string(),
             model_provider_id: "test-provider".to_string(),
             service_tier: None,
+            context_mode: None,
             approval_policy: AskForApproval::Never,
             sandbox_policy: SandboxPolicy::new_read_only_policy(),
             cwd: PathBuf::from("/home/user/project"),
@@ -6339,6 +6418,7 @@ mod tests {
                 model: "gpt-test".to_string(),
                 model_provider_id: "test-provider".to_string(),
                 service_tier: None,
+                context_mode: None,
                 approval_policy: AskForApproval::Never,
                 sandbox_policy: SandboxPolicy::new_read_only_policy(),
                 cwd: PathBuf::from("/tmp/project"),

@@ -429,6 +429,22 @@
         }
       ]
     },
+    "ContextManagementPhase": {
+      "enum": [
+        "checking_context",
+        "compacting",
+        "idle"
+      ],
+      "type": "string"
+    },
+    "ContextMode": {
+      "enum": [
+        "disabled",
+        "1m",
+        "auto"
+      ],
+      "type": "string"
+    },
     "CreditsSnapshot": {
       "properties": {
         "balance": {
@@ -890,6 +906,27 @@
           "type": "object"
         },
         {
+          "description": "Context-management lifecycle status for auto 1M context checks.",
+          "properties": {
+            "phase": {
+              "$ref": "#/definitions/ContextManagementPhase"
+            },
+            "type": {
+              "enum": [
+                "context_management"
+              ],
+              "title": "ContextManagementEventMsgType",
+              "type": "string"
+            }
+          },
+          "required": [
+            "phase",
+            "type"
+          ],
+          "title": "ContextManagementEventMsg",
+          "type": "object"
+        },
+        {
           "description": "Agent text output message",
           "properties": {
             "message": {
@@ -1109,6 +1146,16 @@
                 }
               ],
               "description": "When to escalate for approval for execution"
+            },
+            "context_mode": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/ContextMode"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "cwd": {
               "description": "Working directory that should be treated as the *root* of the session.",
@@ -6702,6 +6749,27 @@
       "type": "object"
     },
     {
+      "description": "Context-management lifecycle status for auto 1M context checks.",
+      "properties": {
+        "phase": {
+          "$ref": "#/definitions/ContextManagementPhase"
+        },
+        "type": {
+          "enum": [
+            "context_management"
+          ],
+          "title": "ContextManagementEventMsgType",
+          "type": "string"
+        }
+      },
+      "required": [
+        "phase",
+        "type"
+      ],
+      "title": "ContextManagementEventMsg",
+      "type": "object"
+    },
+    {
       "description": "Agent text output message",
       "properties": {
         "message": {
@@ -6921,6 +6989,16 @@
             }
           ],
           "description": "When to escalate for approval for execution"
+        },
+        "context_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ContextMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "cwd": {
           "description": "Working directory that should be treated as the *root* of the session.",
